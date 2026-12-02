@@ -37,6 +37,9 @@
 #define KEY_H265        "h265"
 #define KEY_RC          "rc"
 #define KEY_GOP         "gop"
+#define KEY_REPAIR      "repair_breakup"
+#define KEY_REPAIR_DEBUG "repair_debug"
+#define KEY_REPAIR_OSD   "repair_osd"
 #define KEY_minQP       "minQP"
 #define KEY_maxQP       "maxQP"
 #define KEY_ratioChangeQP "ratioChangeQP"
@@ -68,6 +71,11 @@ void conf_loadViParams(char* confFile, ViParams_t* para)
 
     lValue = ini_getl(SEC_VI, KEY_FPS, VI_FPS, confFile);
     para->fps= check_set(lValue, 24, 90);
+
+    // written by the menu program for each video source; not saved from here
+    para->repairBreakup = ini_getbool(SEC_VI, KEY_REPAIR, false, confFile);
+    para->repairDebug = (int)ini_getl(SEC_VI, KEY_REPAIR_DEBUG, 0, confFile);
+    para->repairOsd = ini_getbool(SEC_VI, KEY_REPAIR_OSD, true, confFile);   // if in doubt, the OSD is there
 }
 
 void conf_saveViParams(char* confFile, ViParams_t* para)

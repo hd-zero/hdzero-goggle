@@ -152,6 +152,9 @@ typedef struct
     int width;
     int height;
     int fps;
+    bool repairBreakup;     // repair link breakup in each frame before it is encoded (see breakup.h)
+    int  repairDebug;       // for a first test on a device: 1 tints what was repaired, 2 leaves the frames untouched
+    bool repairOsd;         // the picture carries the OSD ("Record OSD"): the repair has to work around it
 } ViParams_t;
 
 typedef struct
@@ -212,6 +215,11 @@ typedef struct Vi2Venc
     void*       contextOfOnFrame;
 
     int64_t     startTimestamp;
+
+    // Breakup repair: instead of having its own video input channel bound to it, this encoder
+    // is fed by the shared repair pump (see vi2venc.c), which repairs each frame once.
+    bool        repairBreakup;
+    bool        repairAttached;
 } Vi2Venc_t;
 
 typedef VencHeaderData  VencSpspps_t;
