@@ -1,5 +1,5 @@
 /*
- * See breakup.h. The method, in short (dvr_breakup.py explains it at length):
+ * See breakup.h. The method, in short:
  *
  *   no neighbours  at least three of a block's four borders show a step that the
  *                  pixels beside the border do not prepare for
@@ -18,8 +18,8 @@
  * So the caller's memory is read once, in order, which matters when it is slow
  * (capture buffers), and no picture is copied twice.
  *
- * Motion is followed per 16x16 macroblock by a small search instead of dense
- * optical flow, which is the one place this differs from the Python version.
+ * Motion is followed per 16x16 macroblock by a small search: cheap, and enough to
+ * tell whether a block was there a frame ago.
  */
 #include "breakup.h"
 
@@ -33,7 +33,7 @@
 #define BK_NEON 1
 #endif
 
-/* Per-stage timing for live/bench.py; compiled out unless BK_PROFILE is defined. */
+/* Per-stage timing, for benchmarks; compiled out unless BK_PROFILE is defined. */
 #ifdef BK_PROFILE
 #include <time.h>
 double bk_profile_seconds[8];
@@ -62,8 +62,8 @@ static double bk_now(void) {
 #define BK_MAX_SIZE 4096
 
 /*
- * Thresholds: the same values and meaning as in dvr_breakup.py, but kept as whole numbers so
- * that nothing here needs floating point. A border step is held in eighths of a grey level, the
+ * Thresholds, in grey levels, kept as whole numbers so that nothing here needs floating
+ * point. A border step is held in eighths of a grey level, the
  * no-past measure in 64ths, and a macroblock's motion residual as its sum over 64 pixels.
  */
 #define BK_STEP_UNIT                    8

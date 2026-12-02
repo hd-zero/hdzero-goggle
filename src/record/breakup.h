@@ -1,9 +1,9 @@
 /*
  * Breakup detection and repair for HDZero video, as a streaming C library.
  *
- * This is the method of dvr_breakup.py with no dependencies, meant to sit between
- * a raw video source and an encoder (the goggles' record/WiFi path). Feed frames
- * in order; each one is repaired in place.
+ * It has no dependencies and is meant to sit between a raw video source and an
+ * encoder (the goggles' record/WiFi path). Feed frames in order; each one is
+ * repaired in place.
  *
  * A frame is 8-bit YUV 4:2:0: luma at full size, colour at half size in both
  * directions, either as two planes (bk_process) or as one plane of interleaved
