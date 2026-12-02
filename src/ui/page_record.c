@@ -20,6 +20,7 @@ static btn_group_t btn_group_record_osd;
 static btn_group_t btn_group_record_audio;
 static btn_group_t btn_group_audio_source;
 static btn_group_t btn_group_file_naming;
+static btn_group_t btn_group_repair_breakup;
 
 static lv_coord_t col_dsc[] = {UI_RECORD_COLS};
 static lv_coord_t row_dsc[] = {UI_RECORD_ROWS};
@@ -75,8 +76,9 @@ static lv_obj_t *page_record_create(lv_obj_t *parent, panel_arr_t *arr) {
     create_btn_group_item(&btn_group_record_audio, cont, 2, _lang("Record Audio"), _lang("Yes"), _lang("No"), "", "", 4);
     create_btn_group_item(&btn_group_audio_source, cont, 3, _lang("Audio Source"), _lang("Mic"), _lang("Line In"), _lang("A/V In"), "", 5);
     create_btn_group_item(&btn_group_file_naming, cont, 2, _lang("Naming Scheme"), _lang("Digits"), _lang("Date"), "", "", 6);
+    create_btn_group_item(&btn_group_repair_breakup, cont, 2, _lang("Repair Breakup"), _lang("On"), _lang("Off"), "", "", 7);
     snprintf(buf, sizeof(buf), "< %s", _lang("Back"));
-    create_label_item(cont, buf, 1, 7, 1);
+    create_label_item(cont, buf, 1, 8, 1);
 
     btn_group_set_sel(&btn_group_record_mode, g_setting.record.mode_manual ? 1 : 0);
     btn_group_set_sel(&btn_group_format, g_setting.record.format_ts ? 1 : 0);
@@ -85,6 +87,7 @@ static lv_obj_t *page_record_create(lv_obj_t *parent, panel_arr_t *arr) {
     btn_group_set_sel(&btn_group_record_audio, g_setting.record.audio ? 0 : 1);
     btn_group_set_sel(&btn_group_audio_source, g_setting.record.audio_source);
     btn_group_set_sel(&btn_group_file_naming, g_setting.record.naming);
+    btn_group_set_sel(&btn_group_repair_breakup, g_setting.record.repair_breakup ? 0 : 1);
 
     lv_obj_t *label2 = lv_label_create(cont);
     snprintf(buf, sizeof(buf), "%s.\n%s.",
@@ -97,7 +100,7 @@ static lv_obj_t *page_record_create(lv_obj_t *parent, panel_arr_t *arr) {
     lv_obj_set_style_pad_top(label2, UI_PAGE_TEXT_PAD, 0);
     lv_label_set_long_mode(label2, LV_LABEL_LONG_WRAP);
     lv_obj_set_grid_cell(label2, LV_GRID_ALIGN_START, 1, 4,
-                         LV_GRID_ALIGN_START, 8, 3);
+                         LV_GRID_ALIGN_START, 9, 2);
 
     update_visibility();
 
@@ -140,13 +143,17 @@ static void page_record_on_click(uint8_t key, int sel) {
             g_setting.record.naming = btn_group_get_sel(&btn_group_file_naming);
             ini_putl("record", "naming", g_setting.record.naming, SETTING_INI);
         }
+    } else if (sel == 7) {
+        btn_group_toggle_sel(&btn_group_repair_breakup);
+        g_setting.record.repair_breakup = !btn_group_get_sel(&btn_group_repair_breakup);
+        settings_put_bool("record", "repair_breakup", g_setting.record.repair_breakup);
     }
 }
 
 page_pack_t pp_record = {
     .p_arr = {
         .cur = 0,
-        .max = 8,
+        .max = 9,
     },
     .name = "Record Option",
     .create = page_record_create,
