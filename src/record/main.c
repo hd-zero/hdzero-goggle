@@ -1008,6 +1008,9 @@ failed:
     LOGD("exit ...");
 
     record_stop(&recCtx);
+    if (recCtx.vvLive != NULL) {
+        live_stop(&recCtx);
+    }
     ai2ao_deinitSys(recCtx.ao);
     ai2aenc_deinitSys(recCtx.aa);
     vi2live_deinitSys(recCtx.vvLive);

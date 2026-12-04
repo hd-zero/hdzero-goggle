@@ -21,6 +21,7 @@ SDL_mutex *global_sdl_mutex;
 #include "bmi270/accel_gyro.h"
 #include "core/app_state.h"
 #include "core/common.hh"
+#include "core/dvr.h"
 #include "core/elrs.h"
 #include "core/ht.h"
 #include "core/input_device.h"
@@ -91,11 +92,13 @@ void start_running(void) {
         if ((g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_ON) && (g_init_done == 0)) {
             pthread_t pid;
             g_autoscan_exit = false;
+            dvr_update_repair_conf(false); // record.conf may still say "on" from the last flight
             pthread_create(&pid, NULL, thread_autoscan, NULL);
         } else if (g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_LAST) {
             app_state_push(APP_STATE_VIDEO);
             app_switch_to_hdzero(true);
         } else { // auto scan disabled, go to go directly to last saved channel
+            dvr_update_repair_conf(false);
             app_state_push(APP_STATE_MAINMENU);
         }
     } else {

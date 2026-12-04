@@ -51,6 +51,8 @@ void app_switch_to_menu() {
 #endif
 
     Display_UI();
+    // Only now is the camera-mode detection off, which also writes the key (HDZERO_detect).
+    dvr_update_repair_conf(false);
     lvgl_switch_to_1080p();
     exit_tune_channel();
     osd_show(false);
@@ -86,6 +88,7 @@ void app_switch_to_analog(bool is_av_in) {
     Display_Osd(g_setting.record.osd);
 
     Source_AV(is_av_in);
+    dvr_update_repair_conf(false); // as in app_switch_to_menu
 
     if (is_av_in) {
         rtc6715.init(0, 0);
@@ -140,6 +143,7 @@ void app_switch_to_hdmi_in() {
     g_setting.autoscan.last_source = SETTING_AUTOSCAN_SOURCE_HDMI_IN;
     ini_putl("autoscan", "last_source", g_setting.autoscan.last_source, SETTING_INI);
 
+    dvr_update_repair_conf(false);
     system_script(REC_STOP_LIVE);
 }
 
@@ -222,6 +226,7 @@ void app_switch_to_hdzero(bool is_default) {
     ini_putl("autoscan", "last_source", g_setting.autoscan.last_source, SETTING_INI);
 
     dvr_update_vi_conf(CAM_MODE);
+    dvr_update_repair_conf(true);
     system_script(REC_STOP_LIVE);
 }
 

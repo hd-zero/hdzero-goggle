@@ -75,9 +75,55 @@ void dvr_select_audio_source(uint8_t source) {
     system_exec(buf);
 }
 
+// Link breakup repair in the record program: record.conf, [vi] repair_breakup.
+// Call with dvr_mutex held.
+static void dvr_put_repair_conf(bool on) {
+    if (ini_getl("vi", "repair_breakup", -1, REC_CONF) != (on ? 1 : 0))
+        ini_putl("vi", "repair_breakup", on ? 1 : 0, REC_CONF);
+}
+
+// The repair works on the 8x8 blocks of the picture the link sent, so it is only possible
+// where that picture reaches the recorder unscaled. The 540p and 960x720 modes arrive
+// scaled to 1280x720, and so does every mode on the BoxPro except 720p.
+static bool dvr_can_repair_breakup(video_resolution_t fmt) {
+    switch (fmt) {
+    case VR_720P60:
+    case VR_720P50:
+        return true;
+#if defined(HDZGOGGLE) || defined(HDZGOGGLE2)
+    case VR_1080P30:
+    case VR_1080P24:
+        return true;
+#endif
+    default:
+        return false;
+    }
+}
+
+// Switch the repair on if the user asked for it and the picture allows it. Call right after
+// dvr_update_vi_conf() and before REC_STOP_LIVE, with link_video = true only while the
+// HDZero receiver is the video source. (dvr_update_vi_conf() alone leaves the repair off.)
+//
+// With "Record OSD" on, the picture the recorder gets already contains the OSD. The record
+// program is told so (repair_osd), finds the OSD in the frame buffer and repairs around it.
+void dvr_update_repair_conf(bool link_video) {
+    bool on = g_setting.record.repair_breakup && link_video && dvr_can_repair_breakup(CAM_MODE);
+    int osd = g_setting.record.osd ? 1 : 0;
+
+    pthread_mutex_lock(&dvr_mutex);
+    if (ini_getl("vi", "repair_osd", -1, REC_CONF) != osd)
+        ini_putl("vi", "repair_osd", osd, REC_CONF);
+    dvr_put_repair_conf(on);
+    pthread_mutex_unlock(&dvr_mutex);
+    sync();
+
+    LOGI("update_record_repair_conf: %d", on);
+}
+
 // video input config
 void dvr_update_vi_conf(video_resolution_t fmt) {
     pthread_mutex_lock(&dvr_mutex);
+    dvr_put_repair_conf(false); // the menu, analog and HDMI pictures have no link blocks
     switch (fmt) {
     case VR_720P50:
         ini_putl("vi", "width", 1280, REC_CONF);

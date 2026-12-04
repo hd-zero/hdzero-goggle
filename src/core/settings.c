@@ -53,6 +53,7 @@ const setting_t g_setting_defaults = {
         .audio = true,
         .audio_source = SETTING_RECORD_AUDIO_SOURCE_MIC,
         .naming = SETTING_NAMING_CONTIGUOUS,
+        .repair_breakup = false,
     },
     .image = {
 #if defined(HDZGOGGLE) || defined(HDZGOGGLE2)
@@ -432,6 +433,7 @@ void settings_load(void) {
     g_setting.record.audio = settings_get_bool("record", "audio", g_setting_defaults.record.audio);
     g_setting.record.audio_source = ini_getl("record", "audio_source", g_setting_defaults.record.audio_source, SETTING_INI);
     g_setting.record.naming = ini_getl("record", "naming", g_setting_defaults.record.naming, SETTING_INI);
+    g_setting.record.repair_breakup = settings_get_bool("record", "repair_breakup", g_setting_defaults.record.repair_breakup);
 
     // image
     g_setting.image.oled = ini_getl("image", "oled", g_setting_defaults.image.oled, SETTING_INI);
