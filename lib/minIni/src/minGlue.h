@@ -19,7 +19,8 @@
 #define ini_read(buffer,size,file)      (fgets((buffer),(size),*(file)) != NULL)
 #define ini_write(buffer,file)          (fputs((buffer),*(file)) >= 0)
 #define ini_rename(source,dest)         (rename((source), (dest)) == 0)
-#define ini_remove(filename)            (remove(filename) == 0)
+/* ini_remove is left undefined on purpose: rename() replaces the old file
+ * atomically, removing it first can lose all settings on a power cut. */
 
 #define INI_FILEPOS                     long int
 #define ini_tell(file,pos)              (*(pos) = ftell(*(file)))
