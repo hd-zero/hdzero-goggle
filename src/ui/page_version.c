@@ -473,7 +473,8 @@ static int page_version_get_latest_fw_files(fw_select_t *fw_select, const char *
     if (dir) {
         struct dirent *entry = readdir(dir);
         while (entry != NULL) {
-            if (entry->d_type == DT_REG) {
+            // macOS puts a hidden "._" file next to each file it copies to an SD card
+            if (entry->d_type == DT_REG && entry->d_name[0] != '.') {
                 if (strstr(entry->d_name, pattern)) {
                     bool match = false;
                     for (int j = 0; j < fw_select->count; ++j) {
