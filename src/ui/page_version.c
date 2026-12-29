@@ -1227,7 +1227,7 @@ void *thread_version(void *ptr) {
             get_progress_info(&v0, &v1);
             if (v1 == 0) {
                 percentage = 0;
-            } else if (v1 == 1) {
+            } else if (v1 == 1 || v1 == 6) {
                 if (is_step1 == false)
                     percentage = 1;
 
@@ -1236,8 +1236,8 @@ void *thread_version(void *ptr) {
                 if (sec_last != sec)
                     percentage++;
 
-                if (percentage > 45)
-                    percentage = 45;
+                if (percentage > 44)
+                    percentage = 44;
             } else if (v1 == 45) {
                 if (is_step2 == false)
                     percentage = 45;
