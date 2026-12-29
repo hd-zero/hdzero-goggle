@@ -1,8 +1,10 @@
 #include "page_version.h"
 
 #include <dirent.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <log/log.h>
@@ -123,12 +125,15 @@ static fw_select_t fw_select_goggle;
 static fw_select_t fw_select_vtx;
 static fw_select_t *fw_select_current = &fw_select_vtx;
 
+// written by the update scripts
+#define PROGRESS_VTX    "/tmp/progress_vtx"
+#define PROGRESS_GOGGLE "/tmp/progress_goggle"
+
 #define ADDR_AL            0x65
 #define ADDR_FPGA          0x64
 #define I2C_Write(s, a, d) i2c_write(2, s, a, d)
 #define I2C_Read(s, a)     i2c_read(2, s, a)
 
-static bool is_need_update_progress = false;
 static bool reboot_flag = false;
 static lv_obj_t *cur_ver_label;
 static int reset_all_settings_confirm = CONFIRMATION_UNCONFIRMED;
@@ -267,14 +272,13 @@ static void flash_vtx() {
     lv_label_set_text(btn_vtx, buf);
     lv_timer_handler();
 
-    is_need_update_progress = true;
+    remove(PROGRESS_VTX); // left by an earlier update
     ret = flash_hdzero("/tmp/VTX",
                        "HDZERO_TX.bin",
                        fw_select_vtx.path,
                        fw_select_vtx.files[fw_select_vtx.which],
                        "/mnt/app/script/update_vtx.sh",
                        fw_select_vtx.zipped);
-    is_need_update_progress = false;
 
     if (ret == 1) {
         if (fs_compare_files("/tmp/HDZERO_TX.bin", "/tmp/HDZERO_TX_RB.bin")) {
@@ -314,7 +318,7 @@ static void flash_goggle() {
     lv_label_set_text(btn_goggle, buf);
     lv_timer_handler();
 
-    is_need_update_progress = true;
+    remove(PROGRESS_GOGGLE); // left by an earlier update
 #if defined(HDZGOGGLE)
     char shell_path[] = "/mnt/app/script/update_goggle.sh";
 #elif defined(HDZBOXPRO)
@@ -328,7 +332,6 @@ static void flash_goggle() {
                        fw_select_goggle.files[fw_select_goggle.which],
                        shell_path,
                        fw_select_goggle.zipped);
-    is_need_update_progress = false;
 
     lv_obj_add_flag(bar_goggle, LV_OBJ_FLAG_HIDDEN);
     if (ret == 1) {
@@ -974,31 +977,105 @@ static void page_version_on_update(uint32_t delta_ms) {
     }
 }
 
+// 0 before the first step, -1 while the script is writing the file.
+static int read_progress(const char *path) {
+    int value = 0;
+    FILE *fp = fopen(path, "r");
+
+    if (fp) {
+        if (fscanf(fp, "%d", &value) != 1)
+            value = -1;
+        fclose(fp);
+    }
+    return value;
+}
+
+// The script only reports a few steps of the goggle update, in between the bar moves on every second.
+static int goggle_progress(int step, bool next_second) {
+    static int last_step = 0;
+    static int percentage = 0;
+
+    if (step < 0)
+        return percentage;
+
+    if (step >= 100) {
+        percentage = 100;
+    } else if (step == 0) {
+        percentage = 0;
+    } else if (step >= 45) {
+        if (last_step < 45 || last_step >= 100)
+            percentage = 45;
+        else if (next_second && percentage < 99)
+            percentage++;
+    } else {
+        if (last_step == 0 || last_step >= 45)
+            percentage = 1;
+        else if (next_second && percentage < 44)
+            percentage++;
+    }
+    last_step = step;
+    return percentage;
+}
+
+static void update_progress(void) {
+    static int64_t last_ms = 0;
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const int64_t now_ms = now.tv_sec * 1000LL + now.tv_nsec / 1000000;
+    if (now_ms - last_ms < 100)
+        return;
+
+    const bool next_second = now_ms / 1000 != last_ms / 1000;
+    last_ms = now_ms;
+    process_bar_update(read_progress(PROGRESS_VTX), goggle_progress(read_progress(PROGRESS_GOGGLE), next_second));
+    lv_timer_handler();
+}
+
+static uint8_t update_result(const char *line) {
+    LOGI("%s", line);
+    return strstr(line, "all done") ? 1 : strstr(line, "skip") ? 2
+                                      : strstr(line, "repeat") ? 3
+                                                               : 0;
+}
+
+// Runs an update script until it reports the result, and shows the progress meanwhile.
+// All of it in the calling thread, which holds lvgl_mutex: LVGL must not be used by two threads.
 uint8_t command_monitor(char *cmd) {
     FILE *stream = popen(cmd, "r");
+    char buf[128];
     char line[256];
+    size_t len = 0;
     uint8_t ret = 0;
 
     if (!stream)
         return 0;
 
     LOGI("---%s---", cmd);
-    while (fgets(line, sizeof(line), stream)) {
-        LOGD("%s", line);
-        if (strstr(line, "all done")) {
-            ret = 1;
-            break;
+    struct pollfd pfd = {.fd = fileno(stream), .events = POLLIN};
+    while (ret == 0) {
+        update_progress();
+        if (poll(&pfd, 1, 100) <= 0)
+            continue;
+
+        const ssize_t size = read(pfd.fd, buf, sizeof(buf));
+        for (ssize_t i = 0; i < size && ret == 0; i++) {
+            if (buf[i] != '\n')
+                line[len++] = buf[i];
+            if (buf[i] == '\n' || len == sizeof(line) - 1) {
+                line[len] = '\0';
+                len = 0;
+                ret = update_result(line);
+            }
         }
-        if (strstr(line, "skip")) {
-            ret = 2;
-            break;
-        }
-        if (strstr(line, "repeat")) {
-            ret = 3;
+        if (size <= 0) { // the script ended
+            line[len] = '\0';
+            ret = update_result(line);
             break;
         }
     }
     pclose(stream);
+    LOGI("---%d---", ret);
     return ret;
 }
 
@@ -1187,85 +1264,11 @@ void version_update_title() {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// for progress info
-static int get_progress_info(int *v0, int *v1) {
-    FILE *stream;
-    char buf[128];
-    memset(buf, '\0', sizeof(buf));
-    stream = popen("/mnt/app/script/get_progress_info.sh", "r");
-    fread(buf, sizeof(char), sizeof(buf), stream);
-    pclose(stream);
-
-    char *pos = strchr(buf, 0xa);
-    char buf_v0[10];
-    char buf_v1[10];
-    memset(buf_v0, '\0', sizeof(buf_v0));
-    memset(buf_v1, '\0', sizeof(buf_v1));
-    memcpy(buf_v0, buf, pos - buf);
-    memcpy(buf_v1, pos + 1, strlen(buf) - (pos - buf - 1));
-
-    *v0 = atoi(buf_v0);
-    *v1 = atoi(buf_v1);
-    return 0;
-}
 
 void *thread_version(void *ptr) {
-    int count = 0;
-    int sec = 0;
-    int sec_last = 0;
-    int v0 = 0;
-    int v1 = 0;
-    bool is_step1 = false;
-    bool is_step2 = false;
-
-    int percentage = 0;
     for (;;) {
-        if (is_need_update_progress) {
-            get_progress_info(&v0, &v1);
-            if (v1 == 0) {
-                percentage = 0;
-            } else if (v1 == 1 || v1 == 6) {
-                if (is_step1 == false)
-                    percentage = 1;
-
-                is_step1 = true;
-
-                if (sec_last != sec)
-                    percentage++;
-
-                if (percentage > 44)
-                    percentage = 44;
-            } else if (v1 == 45) {
-                if (is_step2 == false)
-                    percentage = 45;
-
-                is_step2 = true;
-                if (sec_last != sec)
-                    percentage++;
-
-                if (percentage > 99)
-                    percentage = 99;
-            } else if (v1 == 100) {
-                is_step1 = false;
-                is_step2 = false;
-
-                percentage = 100;
-            }
-
-            sec_last = sec;
-            process_bar_update(v0, percentage);
-            lv_timer_handler();
-        }
-
-        if (count >= 10) {
-            count = 0;
-            sec++;
-        }
-
         /// Progess bar
         progress_bar_update();
-
-        count++;
         usleep(100000);
     }
     return NULL;
