@@ -71,8 +71,12 @@ static const uint8_t hdzero_channel_map[ANALOG_CHANNEL_NUM] = {
     9, 0, 0, 0, 0, 0, 0, 0,    // E
     10, 11, 0, 12, 0, 0, 0, 7, // F
     1, 2, 3, 4, 5, 6, 7, 8,    // R
-    0, 0, 0, 0, 0, 0, 0, 0,    // L
+    1, 2, 3, 4, 5, 6, 7, 8     // L
 };
+
+static uint8_t hdzero_channel_count(setting_sources_hdzero_band_t band) {
+    return band == SETTING_SOURCES_HDZERO_BAND_RACEBAND ? 12 : 8;
+}
 
 static int get_freq_index(uint16_t const freq) {
     for (size_t i = 0; i < ANALOG_CHANNEL_NUM; i++) {
@@ -103,44 +107,38 @@ static uint8_t hdz_ch2index(uint8_t is_lowband, uint8_t ch) {
     return chan;
 }
 
-// Maps a 48-entry VTx table index (A/B/E/F/R/L x 8) to an HDZero band mode +
-// channel, so a race timer can move the goggles between Raceband and Lowband.
-// Returns false when the index has no HDZero equivalent.
-static bool hdz_index2bandch(uint8_t index, uint8_t *band, uint8_t *channel) {
-    if (index >= 48) {
+static bool hdz_index2band_ch(uint8_t index, setting_sources_hdzero_band_t *band, uint8_t *channel) {
+    if (index >= ANALOG_CHANNEL_NUM) {
         return false;
     }
-    if (index >= 5 * 8) { // L1..8 - HDZero Lowband mode
-        *band = SETTING_SOURCES_HDZERO_BAND_LOWBAND;
-        *channel = index - 5 * 8 + 1;
-        return true;
-    }
-    uint8_t const ch = hdzero_channel_map[index];
-    if (ch == 0) {
+
+    uint8_t const mapped_channel = hdzero_channel_map[index];
+    if (mapped_channel == 0) {
         return false;
     }
-    *band = SETTING_SOURCES_HDZERO_BAND_RACEBAND;
-    *channel = ch;
+
+    *band = index >= 5 * 8 ? SETTING_SOURCES_HDZERO_BAND_LOWBAND : SETTING_SOURCES_HDZERO_BAND_RACEBAND;
+    *channel = mapped_channel;
     return true;
 }
 
-static void channel_channel_hdzero(uint8_t const band, uint8_t const channel) {
-    uint8_t const max_channel = (band == SETTING_SOURCES_HDZERO_BAND_RACEBAND) ? 12 : 8;
-    if (channel == 0 || channel > max_channel) {
-        LOGE("Invalid HDZero channel %d for band %d", channel, band);
+static void change_channel_hdzero(setting_sources_hdzero_band_t const band, uint8_t const channel) {
+    if (channel == 0 || channel > hdzero_channel_count(band)) {
+        LOGE("Invalid HDZero band %d channel %d", band, channel);
         return;
     }
-    bool const band_changed = g_setting.source.hdzero_band != band;
-    if (band_changed || (g_setting.scan.channel & 0xF) != channel || g_app_state != APP_STATE_VIDEO) {
+
+    if (g_setting.source.hdzero_band != band || (g_setting.scan.channel & 0xF) != channel || g_app_state != APP_STATE_VIDEO) {
+        bool const band_changed = g_setting.source.hdzero_band != band;
+        g_setting.source.hdzero_band = band;
         g_setting.scan.channel = channel;
+        ini_putl("source", "hdzero_band", g_setting.source.hdzero_band, SETTING_INI);
+        ini_putl("scan", "channel", g_setting.scan.channel, SETTING_INI);
         beep();
         pthread_mutex_lock(&lvgl_mutex);
         if (band_changed) {
-            // Same steps as the source menu's Raceband/Lowband toggle;
-            // app_switch_to_hdzero below re-tunes with the new band
-            g_setting.source.hdzero_band = band;
+            // Keep the Scan Now page's labels in step, as the source menu's band toggle does
             page_scannow_set_channel_label();
-            ini_putl("source", "hdzero_band", g_setting.source.hdzero_band, SETTING_INI);
         }
         dvr_cmd(DVR_STOP);
         app_switch_to_hdzero(true);
@@ -319,11 +317,12 @@ void msp_process_packet() {
         case MSP_SET_BAND_CHAN: {
             uint8_t const chan = packet.payload[0];
             if (g_source_info.source == SOURCE_HDZERO) {
-                uint8_t band, new_ch;
-                if (hdz_index2bandch(chan, &band, &new_ch)) {
-                    channel_channel_hdzero(band, new_ch);
+                setting_sources_hdzero_band_t band;
+                uint8_t channel;
+                if (hdz_index2band_ch(chan, &band, &channel)) {
+                    change_channel_hdzero(band, channel);
                 } else {
-                    LOGE("No HDZero channel for VTx table index %d", chan);
+                    LOGE("Invalid HDZero band/channel index %d", chan);
                 }
             } else {
 #if defined(HDZBOXPRO) || defined(HDZGOGGLE2)
@@ -355,12 +354,13 @@ void msp_process_packet() {
                 break;
             }
             if (g_source_info.source == SOURCE_HDZERO) {
-                uint8_t band, new_ch;
-                if (!hdz_index2bandch(freq_index, &band, &new_ch)) {
+                setting_sources_hdzero_band_t band;
+                uint8_t channel;
+                if (!hdz_index2band_ch(freq_index, &band, &channel)) {
                     LOGE("Invalid HDZero channel for frequency %d", freq);
                     break;
                 }
-                channel_channel_hdzero(band, new_ch);
+                change_channel_hdzero(band, channel);
             } else if (g_source_info.source == SOURCE_AV_MODULE) {
                 change_channel_analog(freq_index + 1);
             }
@@ -377,8 +377,7 @@ void msp_process_packet() {
                 if (delay == 0) {
                     record_time = 0;
                     dvr_cmd(record_state);
-                }
-                else {
+                } else {
                     switch (record_state) {
                     case DVR_STOP:
                         if (!dvr_is_recording && !record_pending) {

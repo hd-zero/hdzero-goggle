@@ -89,6 +89,8 @@ void app_switch_to_analog(bool is_av_in) {
 
     if (is_av_in) {
         rtc6715.init(0, 0);
+    } else if (g_setting.source.analog_module == SETTING_SOURCES_ANALOG_MODULE_EXTERNAL) {
+        rtc6715.init(0, 0);
     } else {
         rtc6715.init(1, g_setting.record.audio_source == SETTING_RECORD_AUDIO_SOURCE_AV_IN);
         rtc6715.set_ch(g_setting.source.analog_channel - 1);
@@ -112,11 +114,7 @@ void app_switch_to_hdmi_in() {
     Set_Contrast(g_setting.image.contrast);
 #endif
 
-#if defined HDZGOGGLE2
-    system_exec("aww 0x0300b084 0x0001555");
-#endif
-
-  rtc6715.init(0, 0);
+    rtc6715.init(0, 0);
 
     Source_HDMI_in();
     IT66121_close();
@@ -156,10 +154,6 @@ void app_switch_to_hdzero(bool is_default) {
     // Restore image settings from av module
     screen.brightness(g_setting.image.oled);
     Set_Contrast(g_setting.image.contrast);
-#endif
-
-#if defined HDZGOGGLE2
-    system_exec("aww 0x0300b084 0x0001555");
 #endif
 
     rtc6715.init(0, 0);

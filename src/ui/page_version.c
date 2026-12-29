@@ -360,6 +360,7 @@ int generate_current_version(sys_version_t *sys_ver) {
     sys_ver->rx0 = rx_status[0].rx_ver;
     sys_ver->rx1 = rx_status[1].rx_ver;
     memset(sys_ver->commit, 0, sizeof(sys_ver->commit));
+    memset(sys_ver->current, 0, sizeof(sys_ver->current)); // stays empty if /mnt/app/version is missing
 
     FILE *fp = fopen("/mnt/app/version", "r");
     if (!fp) {
@@ -1014,7 +1015,7 @@ static void elrs_version_timer(struct _lv_timer_t *timer) {
         return;
     }
     lv_timer_del(timer);
-    snprintf(label, sizeof(label), "ver: %s", version);
+    snprintf(label, sizeof(label), "%s: %s", _lang("ver"), version);
     lv_label_set_text(label_esp, label);
 }
 

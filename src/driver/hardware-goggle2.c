@@ -12,6 +12,7 @@
 
 #include "../core/app_state.h"
 #include "../core/common.hh"
+#include "../core/ht.h"
 #include "../core/osd.h"
 #include "../core/settings.h"
 #include "../ui/page_common.h"
@@ -40,14 +41,14 @@ pthread_mutex_t hardware_mutex;
 
 uint32_t vclk_phase_default[VIDEO_SOURCE_NUM] = {
     // 0x??,  0x8e,  0x??, 0x??
-    0x0000000c, // VIDEO_SOURCE_VERSION
+    0x0000000e, // VIDEO_SOURCE_VERSION
     0x00200000, // VIDEO_SOURCE_MENU_UI
     0x00010000, // VIDEO_SOURCE_HDZERO_IN_720P60_50
     0x00200000, // VIDEO_SOURCE_HDZERO_IN_720P90
     0x00000000, // VIDEO_SOURCE_HDZERO_IN_1080P30
     0x00010000, // VIDEO_SOURCE_AV_IN
-    0x00200000, // VIDEO_SOURCE_HDMI_IN_1080P50
-    0x00200000, // VIDEO_SOURCE_HDMI_IN_1080P60
+    0x00000000, // VIDEO_SOURCE_HDMI_IN_1080P50
+    0x00000000, // VIDEO_SOURCE_HDMI_IN_1080P60
     0x00000000, // VIDEO_SOURCE_HDMI_IN_1080POTHER
     0x00000000, // VIDEO_SOURCE_HDMI_IN_720P50
     0x00000000, // VIDEO_SOURCE_HDMI_IN_720P60
@@ -64,7 +65,7 @@ bit[5:4] hdmi out
 bit[6]   oled
 */
 uint32_t pclk_phase_default[VIDEO_SOURCE_NUM] = {
-    0x00000003,
+    0x00000004,
     0x00000000, // VIDEO_SOURCE_MENU_UI
     0x00000000, // VIDEO_SOURCE_HDZERO_IN_720P60_50
     0x00000000, // VIDEO_SOURCE_HDZERO_IN_720P90
@@ -75,7 +76,7 @@ uint32_t pclk_phase_default[VIDEO_SOURCE_NUM] = {
     0x00000001, // VIDEO_SOURCE_HDMI_IN_1080POTHER
     0x00000000, // VIDEO_SOURCE_HDMI_IN_720P50
     0x00000000, // VIDEO_SOURCE_HDMI_IN_720P60
-    0x00000000, // VIDEO_SOURCE_HDMI_IN_720P100
+    0x00000001, // VIDEO_SOURCE_HDMI_IN_720P100
     0x00000000, // VIDEO_SOURCE_TP2825_EX, DO NOT USE
 };
 
@@ -483,11 +484,13 @@ void pclk_phase_set(video_source_t source) {
     LOGI("video_source:%d", source);
     LOGI("pclk_phase_set %d", pclk_phase[source]);
     // bit[0] hdmi in
-    if (source == VIDEO_SOURCE_HDMI_IN_1080P50 || source == VIDEO_SOURCE_HDMI_IN_1080P60 || source == VIDEO_SOURCE_HDMI_IN_1080POTHER) {
-        IT66021_Set_Pclk((pclk_phase[source] >> 0) & 1, 0);
-    } else {
-        IT66021_Set_Pclk((pclk_phase[source] >> 0) & 1, 0);
-    }
+    // IT66021_Set_Pclk((pclk_phase[source] >> 0) & 1, 0);
+    IT66021_Mask_WR(0, 0x0f, 0x03, 0x00);
+    if ((pclk_phase[source] >> 0) & 1)
+        I2C_L_Write(ADDR_IT66021, 0x50, 0xb3);
+    else
+        I2C_L_Write(ADDR_IT66021, 0x50, 0xa1);
+
     // bit[1] analog in
     TP2825_Set_Pclk((pclk_phase[source] >> 1) & 1);
 
@@ -655,7 +658,7 @@ void Display_1080P24_t(int mode) {
     vclk_phase_set(VIDEO_SOURCE_HDZERO_IN_1080P30, 0);
     pclk_phase_set(VIDEO_SOURCE_HDZERO_IN_1080P30);
 
-    I2C_Write(ADDR_FPGA, 0x80, 0x84);
+    I2C_Write(ADDR_FPGA, 0x80, 0x04);
     // I2C_Write(ADDR_FPGA, 0x84, 0x00); // close OSD
 
     DM5680_SetFPS(mode);
@@ -889,7 +892,7 @@ int AV_in_detect() // return = 1: vtmg to V536 changed
             TP2825_Switch_Mode(g_hw_stat.av_pal_w);
             AV_Mode_Switch(g_hw_stat.av_pal_w);
 
-            if (g_hw_stat.av_pal[g_hw_stat.is_av_in])
+            if (g_hw_stat.av_pal_w)
                 I2C_Write(ADDR_FPGA, 0x80, 0x10);
             else
                 I2C_Write(ADDR_FPGA, 0x80, 0x00);
@@ -1159,23 +1162,26 @@ void Set_HT_dat(uint16_t ch0, uint16_t ch1, uint16_t ch2) {
     I2C_Write(ADDR_FPGA, 0x77, (ch2 >> 8) & 0xff);
 }
 
-void Analog_Module_Power(bool ForceSet) {
+void external_analog_module_power() {
     // Batch 2 goggles only
     if (getHwRevision() >= HW_REV_2) {
-        static bool Analog_Module_Power_State = 0;
-        static bool Analog_Module_Power_State_Last = 0;
-        if (g_setting.power.power_ana == 0) {
-            Analog_Module_Power_State = 0;
+        static int pwr = 0;
+        static int pwr_last = -1;
+
+        if (g_app_state == APP_STATE_SLEEP) { // go sleep
+            pwr = 0;
+        } else if (oled_is_sleep == 1) { // oled off
+            pwr = 0;
+        } else if (g_setting.power.external_analog_power_auto == 0) { // always on
+            pwr = 1;
         } else {
-            if (g_source_info.source != SOURCE_AV_MODULE) {
-                Analog_Module_Power_State = 1;
-            } else {
-                Analog_Module_Power_State = 0;
-            }
+            pwr = (g_source_info.source == SOURCE_AV_MODULE) &&
+                  (g_setting.source.analog_module == SETTING_SOURCES_ANALOG_MODULE_EXTERNAL);
         }
-        if ((Analog_Module_Power_State_Last != Analog_Module_Power_State) || (ForceSet == 1)) {
-            Analog_Module_Power_State_Last = Analog_Module_Power_State;
-            DM5680_ExternalAnalog_Power(Analog_Module_Power_State);
+
+        if (pwr_last != pwr) {
+            pwr_last = pwr;
+            DM5680_ExternalAnalog_Power(pwr);
         }
     }
 }
