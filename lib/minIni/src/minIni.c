@@ -31,6 +31,7 @@
 
 #define MININI_IMPLEMENTATION
 #include "minIni.h"
+#include <pthread.h>
 #if defined NDEBUG
   #define assert(e)
 #else
@@ -304,6 +305,9 @@ static int getkeystring(INI_FILETYPE *fp, const TCHAR *Section, const TCHAR *Key
   return 1;
 }
 
+/* several threads save settings, and they all use the same temporary file */
+static pthread_mutex_t file_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 /** ini_gets()
  * \param Section     the name of the section to search for
  * \param Key         the name of the entry to find the value of
@@ -322,10 +326,12 @@ int ini_gets(const TCHAR *Section, const TCHAR *Key, const TCHAR *DefValue,
 
   if (Buffer == NULL || BufferSize <= 0 || Key == NULL)
     return 0;
+  pthread_mutex_lock(&file_mutex);
   if (ini_openread(Filename, &fp)) {
     ok = getkeystring(&fp, Section, Key, -1, -1, Buffer, BufferSize, NULL);
     (void)ini_close(&fp);
   }
+  pthread_mutex_unlock(&file_mutex);
   if (!ok)
     ini_strncpy(Buffer, (DefValue != NULL) ? DefValue : __T(""), BufferSize, QUOTE_NONE);
   return (int)_tcslen(Buffer);
@@ -676,7 +682,7 @@ static int close_rename(INI_FILETYPE *rfp, INI_FILETYPE *wfp, const TCHAR *filen
  *
  * \return            1 if successful, otherwise 0
  */
-int ini_puts(const TCHAR *Section, const TCHAR *Key, const TCHAR *Value, const TCHAR *Filename)
+static int put_string(const TCHAR *Section, const TCHAR *Key, const TCHAR *Value, const TCHAR *Filename)
 {
   INI_FILETYPE rfp;
   INI_FILETYPE wfp;
@@ -916,6 +922,14 @@ static void long2str(long value, TCHAR *str)
   str[i] = '\0';
 
   strreverse(str);
+}
+
+int ini_puts(const TCHAR *Section, const TCHAR *Key, const TCHAR *Value, const TCHAR *Filename)
+{
+  pthread_mutex_lock(&file_mutex);
+  const int ok = put_string(Section, Key, Value, Filename);
+  pthread_mutex_unlock(&file_mutex);
+  return ok;
 }
 
 /** ini_putl()
