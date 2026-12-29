@@ -975,33 +975,30 @@ static void page_version_on_update(uint32_t delta_ms) {
 }
 
 uint8_t command_monitor(char *cmd) {
-    FILE *stream;
-    char buf[128];
-    size_t rsize = 0;
-    uint8_t ret;
+    FILE *stream = popen(cmd, "r");
+    char line[256];
+    uint8_t ret = 0;
 
-    stream = popen(cmd, "r");
     if (!stream)
         return 0;
 
     LOGI("---%s---", cmd);
-    ret = 0;
-    do {
-        rsize = fread(buf, sizeof(char), sizeof(buf), stream);
-        LOGI("%s", buf);
-        if (strstr(buf, "all done")) {
+    while (fgets(line, sizeof(line), stream)) {
+        LOGD("%s", line);
+        if (strstr(line, "all done")) {
             ret = 1;
             break;
-        } else if (strstr(buf, "skip")) {
+        }
+        if (strstr(line, "skip")) {
             ret = 2;
             break;
-        } else if (strstr(buf, "repeat")) {
+        }
+        if (strstr(line, "repeat")) {
             ret = 3;
             break;
         }
-    } while (rsize == sizeof(buf));
+    }
     pclose(stream);
-    LOGI("");
     return ret;
 }
 
