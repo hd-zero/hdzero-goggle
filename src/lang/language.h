@@ -14,6 +14,7 @@ typedef enum {
     LANG_JAPANESE,
     LANG_GERMAN,
     LANG_UKRAINIAN,
+    LANG_POLISH,
     LANG_END,
 } lang_e;
 

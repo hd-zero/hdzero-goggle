@@ -26,6 +26,7 @@ static struct Language languages[] = {
     {LANG_JAPANESE, "ja_jp", "Japanese", NULL},
     {LANG_GERMAN, "de_de", "German", NULL},
     {LANG_UKRAINIAN, "uk_ua", "Ukrainian", NULL},
+    {LANG_POLISH, "pl_pl", "Polish", NULL},
 };
 
 const char *language_config_file[] = {
@@ -37,6 +38,7 @@ const char *language_config_file[] = {
     "JPN.TXT",
     "GER.TXT",
     "UKR.TXT",
+    "POL.TXT",
 };
 
 struct CallbackPayload {
