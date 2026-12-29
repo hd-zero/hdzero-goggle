@@ -1,9 +1,12 @@
 #include "page_version.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -307,6 +310,24 @@ static void flash_vtx() {
     lv_obj_add_flag(bar_vtx, LV_OBJ_FLAG_HIDDEN);
 }
 
+// The update replaces /mnt/app, which this program runs from. Parts that were not used yet are only
+// read when needed, and after the update they would be missing. So read all of it, and keep it.
+static void keep_app_in_memory(void) {
+    FILE *fp = fopen("/proc/self/maps", "r");
+    char line[512];
+
+    if (!fp)
+        return;
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned long start, end;
+        if (strstr(line, " /mnt/app/") && sscanf(line, "%lx-%lx", &start, &end) == 2 &&
+            mlock((void *)start, end - start) != 0) {
+            LOGE("cannot keep %s in memory: %s", line, strerror(errno));
+        }
+    }
+    fclose(fp);
+}
+
 static void flash_goggle() {
     uint8_t ret = 0;
     char cmd_buff[1024] = {0};
@@ -319,6 +340,7 @@ static void flash_goggle() {
     lv_timer_handler();
 
     remove(PROGRESS_GOGGLE); // left by an earlier update
+    keep_app_in_memory();
 #if defined(HDZGOGGLE)
     char shell_path[] = "/mnt/app/script/update_goggle.sh";
 #elif defined(HDZBOXPRO)
