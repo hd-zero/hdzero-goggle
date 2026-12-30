@@ -34,8 +34,8 @@ void TP2825_VER() {
 
 /*
 is_av_in:
-        0: AV line in
-        1: Internal/External Analog Module
+        1: AV line in
+        0: Internal/External Analog Module
 
 */
 void TP2825_init(bool is_av_in, bool is_pal) {

@@ -41,6 +41,7 @@ SDL_mutex *global_sdl_mutex;
 #include "driver/it66121.h"
 #include "driver/mcp3021.h"
 #include "driver/rtc.h"
+#include "driver/rtc6715.h"
 #include "driver/screen.h"
 #include "driver/tp2825.h"
 #include "ui/page_power.h"
@@ -133,6 +134,7 @@ static void device_init(void) {
     TP2825_init(1, g_setting.source.analog_format);
     DM5680_req_ver();
     fans_top_setspeed(g_setting.fans.top_speed);
+    rtc6715.check_hw_ver();
 }
 
 void lvgl_init() {
@@ -160,6 +162,9 @@ int main(int argc, char *argv[]) {
     settings_init();
     settings_load();
     language_init();
+#ifdef HDZGOGGLE2
+    vclk_phase_init();
+#endif
     pclk_phase_init();
 
     // 2. Initialize communications.
@@ -210,9 +215,6 @@ int main(int argc, char *argv[]) {
 
     // 8. Synthetic counter for gif refresh
     gif_cnt = 0;
-
-    // 8.1 set initial analog module power state
-    Analog_Module_Power(0);
 
     // Head alarm
     head_alarm_init();

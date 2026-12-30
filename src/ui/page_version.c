@@ -1,8 +1,13 @@
 #include "page_version.h"
 
 #include <dirent.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <log/log.h>
@@ -123,12 +128,15 @@ static fw_select_t fw_select_goggle;
 static fw_select_t fw_select_vtx;
 static fw_select_t *fw_select_current = &fw_select_vtx;
 
+// written by the update scripts
+#define PROGRESS_VTX    "/tmp/progress_vtx"
+#define PROGRESS_GOGGLE "/tmp/progress_goggle"
+
 #define ADDR_AL            0x65
 #define ADDR_FPGA          0x64
 #define I2C_Write(s, a, d) i2c_write(2, s, a, d)
 #define I2C_Read(s, a)     i2c_read(2, s, a)
 
-static bool is_need_update_progress = false;
 static bool reboot_flag = false;
 static lv_obj_t *cur_ver_label;
 static int reset_all_settings_confirm = CONFIRMATION_UNCONFIRMED;
@@ -267,14 +275,13 @@ static void flash_vtx() {
     lv_label_set_text(btn_vtx, buf);
     lv_timer_handler();
 
-    is_need_update_progress = true;
+    remove(PROGRESS_VTX); // left by an earlier update
     ret = flash_hdzero("/tmp/VTX",
                        "HDZERO_TX.bin",
                        fw_select_vtx.path,
                        fw_select_vtx.files[fw_select_vtx.which],
                        "/mnt/app/script/update_vtx.sh",
                        fw_select_vtx.zipped);
-    is_need_update_progress = false;
 
     if (ret == 1) {
         if (fs_compare_files("/tmp/HDZERO_TX.bin", "/tmp/HDZERO_TX_RB.bin")) {
@@ -303,6 +310,24 @@ static void flash_vtx() {
     lv_obj_add_flag(bar_vtx, LV_OBJ_FLAG_HIDDEN);
 }
 
+// The update replaces /mnt/app, which this program runs from. Parts that were not used yet are only
+// read when needed, and after the update they would be missing. So read all of it, and keep it.
+static void keep_app_in_memory(void) {
+    FILE *fp = fopen("/proc/self/maps", "r");
+    char line[512];
+
+    if (!fp)
+        return;
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned long start, end;
+        if (strstr(line, " /mnt/app/") && sscanf(line, "%lx-%lx", &start, &end) == 2 &&
+            mlock((void *)start, end - start) != 0) {
+            LOGE("cannot keep %s in memory: %s", line, strerror(errno));
+        }
+    }
+    fclose(fp);
+}
+
 static void flash_goggle() {
     uint8_t ret = 0;
     char cmd_buff[1024] = {0};
@@ -314,7 +339,8 @@ static void flash_goggle() {
     lv_label_set_text(btn_goggle, buf);
     lv_timer_handler();
 
-    is_need_update_progress = true;
+    remove(PROGRESS_GOGGLE); // left by an earlier update
+    keep_app_in_memory();
 #if defined(HDZGOGGLE)
     char shell_path[] = "/mnt/app/script/update_goggle.sh";
 #elif defined(HDZBOXPRO)
@@ -328,7 +354,6 @@ static void flash_goggle() {
                        fw_select_goggle.files[fw_select_goggle.which],
                        shell_path,
                        fw_select_goggle.zipped);
-    is_need_update_progress = false;
 
     lv_obj_add_flag(bar_goggle, LV_OBJ_FLAG_HIDDEN);
     if (ret == 1) {
@@ -360,6 +385,7 @@ int generate_current_version(sys_version_t *sys_ver) {
     sys_ver->rx0 = rx_status[0].rx_ver;
     sys_ver->rx1 = rx_status[1].rx_ver;
     memset(sys_ver->commit, 0, sizeof(sys_ver->commit));
+    memset(sys_ver->current, 0, sizeof(sys_ver->current)); // stays empty if /mnt/app/version is missing
 
     FILE *fp = fopen("/mnt/app/version", "r");
     if (!fp) {
@@ -405,26 +431,24 @@ int generate_current_version(sys_version_t *sys_ver) {
     return 0;
 }
 
-static const char *page_version_find_latest_fw(const char *path) {
-    char *dname = NULL;
+// Copies the name of the folder with the highest version to latest
+static bool page_version_find_latest_fw(const char *path, char *latest, size_t size) {
+    latest[0] = '\0';
     DIR *dir = opendir(path);
     if (dir) {
         struct dirent *entry = readdir(dir);
         while (entry != NULL) {
-            if (entry->d_type == DT_DIR) {
-                if (dname != NULL) {
-                    if (str_compare_versions(entry->d_name, dname) > 0) {
-                        dname = entry->d_name;
-                    }
-                } else {
-                    dname = entry->d_name;
+            // Skip ".", ".." and hidden folders
+            if (entry->d_type == DT_DIR && entry->d_name[0] != '.') {
+                if (latest[0] == '\0' || str_compare_versions(entry->d_name, latest) > 0) {
+                    snprintf(latest, size, "%s", entry->d_name);
                 }
             }
             entry = readdir(dir);
         }
         closedir(dir);
     }
-    return dname;
+    return latest[0] != '\0';
 }
 
 static int page_version_get_latest_fw_path(const char *device, char *path, size_t size) {
@@ -432,20 +456,21 @@ static int page_version_get_latest_fw_path(const char *device, char *path, size_
     snprintf(tmp_path, sizeof(tmp_path), "/tmp/FIRMWARE/%s", device);
     snprintf(sdc_path, sizeof(sdc_path), "/mnt/extsd/FIRMWARE/%s", device);
 
-    const char *tmp_latest = page_version_find_latest_fw(tmp_path);
-    const char *sdc_latest = page_version_find_latest_fw(sdc_path);
+    char tmp_latest[256], sdc_latest[256];
+    bool has_tmp = page_version_find_latest_fw(tmp_path, tmp_latest, sizeof(tmp_latest));
+    bool has_sdc = page_version_find_latest_fw(sdc_path, sdc_latest, sizeof(sdc_latest));
 
-    if (tmp_latest && sdc_latest) {
+    if (has_tmp && has_sdc) {
         if (str_compare_versions(tmp_latest, sdc_latest) > 0) {
-            sdc_latest = NULL;
+            has_sdc = false;
         } else {
-            tmp_latest = NULL;
+            has_tmp = false;
         }
     }
 
-    if (tmp_latest) {
+    if (has_tmp) {
         return snprintf(path, size, "%s/%s", tmp_path, tmp_latest);
-    } else if (sdc_latest) {
+    } else if (has_sdc) {
         return snprintf(path, size, "%s/%s", sdc_path, sdc_latest);
     } else {
         return 0;
@@ -472,7 +497,8 @@ static int page_version_get_latest_fw_files(fw_select_t *fw_select, const char *
     if (dir) {
         struct dirent *entry = readdir(dir);
         while (entry != NULL) {
-            if (entry->d_type == DT_REG) {
+            // macOS puts a hidden "._" file next to each file it copies to an SD card
+            if (entry->d_type == DT_REG && entry->d_name[0] != '.') {
                 if (strstr(entry->d_name, pattern)) {
                     bool match = false;
                     for (int j = 0; j < fw_select->count; ++j) {
@@ -973,34 +999,105 @@ static void page_version_on_update(uint32_t delta_ms) {
     }
 }
 
-uint8_t command_monitor(char *cmd) {
-    FILE *stream;
-    char buf[128];
-    size_t rsize = 0;
-    uint8_t ret;
+// 0 before the first step, -1 while the script is writing the file.
+static int read_progress(const char *path) {
+    int value = 0;
+    FILE *fp = fopen(path, "r");
 
-    stream = popen(cmd, "r");
+    if (fp) {
+        if (fscanf(fp, "%d", &value) != 1)
+            value = -1;
+        fclose(fp);
+    }
+    return value;
+}
+
+// The script only reports a few steps of the goggle update, in between the bar moves on every second.
+static int goggle_progress(int step, bool next_second) {
+    static int last_step = 0;
+    static int percentage = 0;
+
+    if (step < 0)
+        return percentage;
+
+    if (step >= 100) {
+        percentage = 100;
+    } else if (step == 0) {
+        percentage = 0;
+    } else if (step >= 45) {
+        if (last_step < 45 || last_step >= 100)
+            percentage = 45;
+        else if (next_second && percentage < 99)
+            percentage++;
+    } else {
+        if (last_step == 0 || last_step >= 45)
+            percentage = 1;
+        else if (next_second && percentage < 44)
+            percentage++;
+    }
+    last_step = step;
+    return percentage;
+}
+
+static void update_progress(void) {
+    static int64_t last_ms = 0;
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const int64_t now_ms = now.tv_sec * 1000LL + now.tv_nsec / 1000000;
+    if (now_ms - last_ms < 100)
+        return;
+
+    const bool next_second = now_ms / 1000 != last_ms / 1000;
+    last_ms = now_ms;
+    process_bar_update(read_progress(PROGRESS_VTX), goggle_progress(read_progress(PROGRESS_GOGGLE), next_second));
+    lv_timer_handler();
+}
+
+static uint8_t update_result(const char *line) {
+    LOGI("%s", line);
+    return strstr(line, "all done") ? 1 : strstr(line, "skip") ? 2
+                                      : strstr(line, "repeat") ? 3
+                                                               : 0;
+}
+
+// Runs an update script until it reports the result, and shows the progress meanwhile.
+// All of it in the calling thread, which holds lvgl_mutex: LVGL must not be used by two threads.
+uint8_t command_monitor(char *cmd) {
+    FILE *stream = popen(cmd, "r");
+    char buf[128];
+    char line[256];
+    size_t len = 0;
+    uint8_t ret = 0;
+
     if (!stream)
         return 0;
 
     LOGI("---%s---", cmd);
-    ret = 0;
-    do {
-        rsize = fread(buf, sizeof(char), sizeof(buf), stream);
-        LOGI("%s", buf);
-        if (strstr(buf, "all done")) {
-            ret = 1;
-            break;
-        } else if (strstr(buf, "skip")) {
-            ret = 2;
-            break;
-        } else if (strstr(buf, "repeat")) {
-            ret = 3;
+    struct pollfd pfd = {.fd = fileno(stream), .events = POLLIN};
+    while (ret == 0) {
+        update_progress();
+        if (poll(&pfd, 1, 100) <= 0)
+            continue;
+
+        const ssize_t size = read(pfd.fd, buf, sizeof(buf));
+        for (ssize_t i = 0; i < size && ret == 0; i++) {
+            if (buf[i] != '\n')
+                line[len++] = buf[i];
+            if (buf[i] == '\n' || len == sizeof(line) - 1) {
+                line[len] = '\0';
+                len = 0;
+                ret = update_result(line);
+            }
+        }
+        if (size <= 0) { // the script ended
+            line[len] = '\0';
+            ret = update_result(line);
             break;
         }
-    } while (rsize == sizeof(buf));
+    }
     pclose(stream);
-    LOGI("");
+    LOGI("---%d---", ret);
     return ret;
 }
 
@@ -1014,7 +1111,7 @@ static void elrs_version_timer(struct _lv_timer_t *timer) {
         return;
     }
     lv_timer_del(timer);
-    snprintf(label, sizeof(label), "ver: %s", version);
+    snprintf(label, sizeof(label), "%s: %s", _lang("ver"), version);
     lv_label_set_text(label_esp, label);
 }
 
@@ -1189,85 +1286,11 @@ void version_update_title() {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// for progress info
-static int get_progress_info(int *v0, int *v1) {
-    FILE *stream;
-    char buf[128];
-    memset(buf, '\0', sizeof(buf));
-    stream = popen("/mnt/app/script/get_progress_info.sh", "r");
-    fread(buf, sizeof(char), sizeof(buf), stream);
-    pclose(stream);
-
-    char *pos = strchr(buf, 0xa);
-    char buf_v0[10];
-    char buf_v1[10];
-    memset(buf_v0, '\0', sizeof(buf_v0));
-    memset(buf_v1, '\0', sizeof(buf_v1));
-    memcpy(buf_v0, buf, pos - buf);
-    memcpy(buf_v1, pos + 1, strlen(buf) - (pos - buf - 1));
-
-    *v0 = atoi(buf_v0);
-    *v1 = atoi(buf_v1);
-    return 0;
-}
 
 void *thread_version(void *ptr) {
-    int count = 0;
-    int sec = 0;
-    int sec_last = 0;
-    int v0 = 0;
-    int v1 = 0;
-    bool is_step1 = false;
-    bool is_step2 = false;
-
-    int percentage = 0;
     for (;;) {
-        if (is_need_update_progress) {
-            get_progress_info(&v0, &v1);
-            if (v1 == 0) {
-                percentage = 0;
-            } else if (v1 == 1) {
-                if (is_step1 == false)
-                    percentage = 1;
-
-                is_step1 = true;
-
-                if (sec_last != sec)
-                    percentage++;
-
-                if (percentage > 45)
-                    percentage = 45;
-            } else if (v1 == 45) {
-                if (is_step2 == false)
-                    percentage = 45;
-
-                is_step2 = true;
-                if (sec_last != sec)
-                    percentage++;
-
-                if (percentage > 99)
-                    percentage = 99;
-            } else if (v1 == 100) {
-                is_step1 = false;
-                is_step2 = false;
-
-                percentage = 100;
-            }
-
-            sec_last = sec;
-            process_bar_update(v0, percentage);
-            lv_timer_handler();
-        }
-
-        if (count >= 10) {
-            count = 0;
-            sec++;
-        }
-
         /// Progess bar
         progress_bar_update();
-
-        count++;
         usleep(100000);
     }
     return NULL;
