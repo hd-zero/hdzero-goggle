@@ -7,19 +7,35 @@
 
 sys_battery_t g_battery;
 
-static int battery_detect_type() {
-    int v = read_voltage();
-    return (v * 10 / 1000 / 42 + 1);
+// The goggles do not run outside of this range, so such a reading is wrong
+#define VOLTAGE_MIN 4000 // mV
+#define VOLTAGE_MAX 30000
+
+static bool cells_detected = false;
+
+static bool is_valid(int voltage) {
+    return voltage >= VOLTAGE_MIN && voltage <= VOLTAGE_MAX;
+}
+
+static int count_cells(int voltage) {
+    const int count = voltage * 10 / 1000 / 42 + 1;
+    return count < CELL_MIN_COUNT ? CELL_MIN_COUNT : count;
+}
+
+static void battery_detect_type(int voltage) {
+    cells_detected = is_valid(voltage);
+    if (cells_detected) {
+        g_setting.power.cell_count = count_cells(voltage);
+    }
+    // Otherwise use the count of the last time until there is a valid reading
+    g_battery.type = g_setting.power.cell_count;
 }
 
 void battery_init() {
     switch (g_setting.power.cell_count_mode) {
     default:
     case SETTING_POWER_CELL_COUNT_MODE_AUTO:
-        g_battery.type = battery_detect_type();
-        if (g_battery.type < CELL_MIN_COUNT)
-            g_battery.type = CELL_MIN_COUNT;
-        g_setting.power.cell_count = g_battery.type;
+        battery_detect_type(read_voltage());
         break;
     case SETTING_POWER_CELL_COUNT_MODE_MANUAL:
         g_battery.type = g_setting.power.cell_count;
@@ -29,10 +45,20 @@ void battery_init() {
 }
 
 void battery_update() {
-    g_battery.voltage = read_voltage();
+    const int voltage = read_voltage();
+    if (!is_valid(voltage)) {
+        return;
+    }
+    g_battery.voltage = voltage;
+    if (!cells_detected && g_setting.power.cell_count_mode == SETTING_POWER_CELL_COUNT_MODE_AUTO) {
+        battery_detect_type(voltage);
+    }
 }
 
 bool battery_is_low() {
+    if (g_battery.voltage == 0) {
+        return false; // no valid reading yet
+    }
     if (g_battery.type == 0) {
         return true;
     }
