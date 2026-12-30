@@ -11,6 +11,10 @@ sys_battery_t g_battery;
 #define VOLTAGE_MIN 4000 // mV
 #define VOLTAGE_MAX 30000
 
+// A bit above 4.2 V, as a full battery often reads slightly more. Counting a cell too many
+// makes a full battery look empty.
+#define CELL_FULL 4250 // mV
+
 static bool cells_detected = false;
 
 static bool is_valid(int voltage) {
@@ -18,8 +22,9 @@ static bool is_valid(int voltage) {
 }
 
 static int count_cells(int voltage) {
-    const int count = voltage * 10 / 1000 / 42 + 1;
-    return count < CELL_MIN_COUNT ? CELL_MIN_COUNT : count;
+    const int count = (voltage + CELL_FULL - 1) / CELL_FULL;
+    return count < CELL_MIN_COUNT ? CELL_MIN_COUNT : count > CELL_MAX_COUNT ? CELL_MAX_COUNT
+                                                                            : count;
 }
 
 static void battery_detect_type(int voltage) {
