@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,12 +20,32 @@ void mcp3021_init() {
     read_voltage();
 }
 
+// The number of the device depends on which chips answered when the drivers were loaded.
+// Without this one, a temperature sensor gets its number.
+static FILE *open_mcp3021(void) {
+    char path[80], name[32];
+
+    for (int i = 0; i < 8; i++) {
+        snprintf(path, sizeof(path), "/sys/bus/iio/devices/iio:device%d/name", i);
+        FILE *fp = fopen(path, "r");
+        if (!fp)
+            continue;
+        const bool found = fgets(name, sizeof(name), fp) && strncmp(name, "mcp3021", 7) == 0;
+        fclose(fp);
+        if (found) {
+            snprintf(path, sizeof(path), "/sys/bus/iio/devices/iio:device%d/in_voltage0_raw", i);
+            return fopen(path, "r");
+        }
+    }
+    return NULL;
+}
+
 int mcp_read_voltage() {
     char buf[128];
     FILE *fp;
     int i;
 
-    fp = fopen("/sys/bus/iio/devices/iio:device0/in_voltage0_raw", "r");
+    fp = open_mcp3021();
     if (!fp) {
         static bool bFirst = true;
         if (bFirst) {
