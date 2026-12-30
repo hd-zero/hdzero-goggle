@@ -27,6 +27,17 @@ static int count_cells(int voltage) {
                                                                             : count;
 }
 
+// The middle one of three, so that a single wrong reading has no effect
+static int read_voltage_checked(void) {
+    const int a = read_voltage();
+    const int b = read_voltage();
+    const int c = read_voltage();
+    const int low = a < b ? a : b;
+    const int high = a < b ? b : a;
+    return c < low ? low : c > high ? high
+                                    : c;
+}
+
 static void battery_detect_type(int voltage) {
     cells_detected = is_valid(voltage);
     if (cells_detected) {
@@ -40,7 +51,7 @@ void battery_init() {
     switch (g_setting.power.cell_count_mode) {
     default:
     case SETTING_POWER_CELL_COUNT_MODE_AUTO:
-        battery_detect_type(read_voltage());
+        battery_detect_type(read_voltage_checked());
         break;
     case SETTING_POWER_CELL_COUNT_MODE_MANUAL:
         g_battery.type = g_setting.power.cell_count;
@@ -56,7 +67,7 @@ void battery_update() {
     }
     g_battery.voltage = voltage;
     if (!cells_detected && g_setting.power.cell_count_mode == SETTING_POWER_CELL_COUNT_MODE_AUTO) {
-        battery_detect_type(voltage);
+        battery_detect_type(read_voltage_checked());
     }
 }
 
