@@ -129,12 +129,17 @@ static void change_channel_hdzero(setting_sources_hdzero_band_t const band, uint
     }
 
     if (g_setting.source.hdzero_band != band || (g_setting.scan.channel & 0xF) != channel || g_app_state != APP_STATE_VIDEO) {
+        bool const band_changed = g_setting.source.hdzero_band != band;
         g_setting.source.hdzero_band = band;
         g_setting.scan.channel = channel;
         ini_putl("source", "hdzero_band", g_setting.source.hdzero_band, SETTING_INI);
         ini_putl("scan", "channel", g_setting.scan.channel, SETTING_INI);
         beep();
         pthread_mutex_lock(&lvgl_mutex);
+        if (band_changed) {
+            // Keep the Scan Now page's labels in step, as the source menu's band toggle does
+            page_scannow_set_channel_label();
+        }
         dvr_cmd(DVR_STOP);
         app_switch_to_hdzero(true);
         app_state_push(APP_STATE_VIDEO);
