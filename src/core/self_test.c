@@ -48,13 +48,15 @@ void self_test() {
     LOGI("%sUART1 communicate left  DM5680 ver=%x", msg[rx_status[0].rx_ver != 0], rx_status[0].rx_ver);
     LOGI("%sUART2 communicate right DM5680 ver=%x", msg[rx_status[1].rx_ver != 0], rx_status[1].rx_ver);
 
-    // 3. IT66121 (Right) HDMI_TX
+// 3. IT66121 (Right) HDMI_TX
+#if defined(HDZGOGGLE) || defined(HDZBOXPRO)
     DM5680_ResetHDMI_TX(0);
     DM5680_ResetHDMI_TX(1);
     usleep(UART_WAIT);
     i = I2C_R_Read(ADDR_IT66121, 0x00); // Vender ID
     LOGI("%sIT66121(R, HDMI_TX) Vender ID = 0x%x ", msg[(i == 0x54)], i);
     DM5680_ResetHDMI_TX(0);
+#endif
 
     // 4. IT66021 (Left)
     DM5680_ResetHDMI_RX(0);
