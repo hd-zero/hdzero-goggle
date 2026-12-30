@@ -25,6 +25,7 @@ void battery_init() {
         g_battery.type = g_setting.power.cell_count;
         break;
     }
+    battery_update(); // the menu needs the voltage from the start
 }
 
 void battery_update() {
