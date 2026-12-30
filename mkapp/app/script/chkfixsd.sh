@@ -1,17 +1,10 @@
 #!/bin/sh
 
 source /mnt/app/app/record/record-env.sh
-/mnt/app/app/record/gogglecmd -rec quit
-/mnt/app/app/record/gogglecmd -sds quit
-sleep 2
+. /mnt/app/script/sd_release.sh
 
-echo "Umounting SD Card"
-umount /mnt/extsd
-if [ $? -eq 0 ]; then
-    echo "Umounting SD Card: SUCCESS"
-else
-    echo "Umounting SD Card: FAILURE"
-fi
+sd_release
+RELEASED=$?
 
 BLKDEV=/dev/mmcblk0p1
 if [ ! -b "$BLKDEV" ]; then
@@ -19,19 +12,24 @@ if [ ! -b "$BLKDEV" ]; then
 fi
 
 rm -f /tmp/fsck.result
-/bin/fsck.fat -y "$BLKDEV" > /tmp/fsck.log 2>&1
-RESULT=$?
+if [ $RELEASED -eq 0 ]; then
+    /bin/fsck.fat -y "$BLKDEV" > /tmp/fsck.log 2>&1
+    RESULT=$?
+else
+    echo "the card is still in use: not checked" > /tmp/fsck.log
+    RESULT=8 # as fsck.fat does when it cannot work
+fi
 echo "fsck result: $RESULT" >> /tmp/fsck.log
 echo $RESULT > /tmp/fsck.result
 
-echo "Mounting SD Card"
-mount "$BLKDEV" /mnt/extsd
-if [ $? -eq 0 ]; then
-    echo "Mounting SD Card: SUCCESS"
-else
-    echo "Mounting SD Card: FAILURE"
+if [ $RELEASED -eq 0 ]; then
+    echo "Mounting SD Card"
+    if mount "$BLKDEV" /mnt/extsd; then
+        echo "Mounting SD Card: SUCCESS"
+    else
+        echo "Mounting SD Card: FAILURE"
+    fi
 fi
 sleep 1
 
-/mnt/app/app/record/record &
-/mnt/app/app/record/sdstat &
+sd_resume

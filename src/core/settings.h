@@ -103,6 +103,7 @@ typedef struct {
     bool audio;
     setting_record_audio_source_t audio_source;
     setting_record_naming_t naming;
+    bool repair_breakup;
 } setting_record_t;
 
 typedef struct {

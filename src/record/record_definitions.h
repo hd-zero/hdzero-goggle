@@ -66,6 +66,7 @@ extern "C" {
 #define REC_confFILE        "record.conf"
 #define REC_confPathFILE    "/confs/record.conf"
 #define REC_confDEFAULT     REC_confPATH"/record.conf"
+#define REC_exitRESTART     3                   // exit status that asks script/record.sh for a fresh start: setting up or cleaning up failed
 #define REC_packDURATION    10                  //minutes
 #define REC_minDURATION     1                   //minutes
 #define REC_maxDURATION     60                  //ms

@@ -644,7 +644,7 @@ int HDZERO_detect() // return = 1: vtmg to V536 changed
 
             // 1. Change fps
             Display_HDZ_t(CAM_MODE, cam_4_3);
-            dvr_update_vi_conf(CAM_MODE);
+            dvr_update_link_vi_conf(CAM_MODE);
             system_script(REC_STOP_LIVE);
             cam_mode_last = CAM_MODE;
             ret = 1;

@@ -136,7 +136,8 @@ bool log_file_open(const char *filename) {
 
     pthread_mutex_lock(&log_mutex);
 
-    fd_log_file = open(filename, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    // (not for the programs this one starts: one that keeps running would keep the SD card in use)
+    fd_log_file = open(filename, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
     if (fd_log_file >= 0) {
         retval = true;
     }
