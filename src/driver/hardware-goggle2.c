@@ -41,7 +41,7 @@ pthread_mutex_t hardware_mutex;
 
 uint32_t vclk_phase_default[VIDEO_SOURCE_NUM] = {
     // 0x??,  0x8e,  0x??, 0x??
-    0x00000012, // VIDEO_SOURCE_VERSION
+    0x00000014, // VIDEO_SOURCE_VERSION
     0x00200000, // VIDEO_SOURCE_MENU_UI
     0x00010000, // VIDEO_SOURCE_HDZERO_IN_720P60_50
     0x00200000, // VIDEO_SOURCE_HDZERO_IN_720P90
