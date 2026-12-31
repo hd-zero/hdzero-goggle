@@ -752,7 +752,7 @@ void osd_hdzero_update(void) {
     osd_vlq_show(showRXOSD && source_is_hdzero);
 
 #if defined(HDZBOXPRO) || defined(HDZGOGGLE2)
-    osd_analog_rssi_show(showRXOSD && source_is_analog);
+    osd_analog_rssi_show(showRXOSD && source_is_analog && g_setting.source.analog_module == SETTING_SOURCES_ANALOG_MODULE_INTERNAL);
 #elif defined(HDZGOGGLE)
 
 #endif
