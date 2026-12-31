@@ -19,6 +19,9 @@
 
 extern void (*sdcard_ready_cb)();
 
+// Seconds for a script to format or check the card, 15 of them for whatever still uses it (sd_release.sh).
+#define RESULTS_TIMEOUT 75
+
 /**
  * Types
  */
@@ -179,6 +182,8 @@ static format_codes_t page_storage_format_sd() {
         log_file_close();
     }
 
+    bool printed_to_card = system_output_leave("/mnt/extsd");
+
     unlink(results_file);
     system_exec(shell_command);
 
@@ -191,10 +196,10 @@ static format_codes_t page_storage_format_sd() {
         status = FMC_ERR_PROCESS_DID_NOT_START;
     } else {
         timeout_interval = 0;
-        while (!fs_file_exists(results_file) && ++timeout_interval < 60) {
+        while (!fs_file_exists(results_file) && ++timeout_interval < RESULTS_TIMEOUT) {
             sleep(1);
         }
-        if (timeout_interval > 60) {
+        if (timeout_interval > RESULTS_TIMEOUT) {
             status = FMC_ERR_RESULTS_FILE_MISSING;
         } else {
             FILE *results = fopen(results_file, "r");
@@ -223,6 +228,8 @@ static format_codes_t page_storage_format_sd() {
     // Restore logging if needed
     if (applogfile) {
         log_file_open(applogfile);
+    } else if (printed_to_card) { // there is still a file for it if the card was not formatted
+        system_output_to(APP_LOG_FILE);
     }
 
     return status;
@@ -252,6 +259,8 @@ static repair_codes_t page_storage_repair_sd() {
         log_file_close();
     }
 
+    bool printed_to_card = system_output_leave("/mnt/extsd");
+
     unlink(results_file);
     system_exec(shell_command);
 
@@ -264,10 +273,10 @@ static repair_codes_t page_storage_repair_sd() {
         status = RPC_ERR_PROCESS_DID_NOT_START;
     } else {
         timeout_interval = 0;
-        while (!fs_file_exists(results_file) && ++timeout_interval < 60) {
+        while (!fs_file_exists(results_file) && ++timeout_interval < RESULTS_TIMEOUT) {
             sleep(1);
         }
-        if (timeout_interval > 60) {
+        if (timeout_interval > RESULTS_TIMEOUT) {
             status = RPC_ERR_RESULTS_FILE_MISSING;
         } else {
             timeout_interval = 0;
@@ -287,10 +296,14 @@ static repair_codes_t page_storage_repair_sd() {
                     } else {
                         if (exit_code == 1) {
                             status = RPC_SUCCESS_CARD_FIXED;
-                        } else {
+                        } else if (exit_code == 0) {
                             status = RPC_SUCCESS_NO_CHANGES;
+                        } else { // it could not run, or the card was still in use (chkfixsd.sh)
+                            status = RPC_ERR_PROCESS_DID_NOT_START;
                         }
-                        system_exec(shell_move_files);
+                        if (exit_code == 0 || exit_code == 1) {
+                            system_exec(shell_move_files);
+                        }
                     }
                     fclose(results);
                 }
@@ -301,6 +314,8 @@ static repair_codes_t page_storage_repair_sd() {
     // Restore logging if needed
     if (app_log_file) {
         log_file_open(app_log_file);
+    } else if (printed_to_card) {
+        system_output_to(APP_LOG_FILE);
     }
 
     page_storage.is_sd_repair_active = false;

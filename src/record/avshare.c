@@ -119,7 +119,7 @@ typedef struct
 #endif
 } AvshareInfo_t;
 
-AvshareInfo_t gAvshare;
+AvshareInfo_t gAvshare = {.id = -1};
 
 int avshare_init(void) {
     int j = 0;
@@ -269,6 +269,11 @@ int avshare_add(uint8_t *pstStream, int len, FrameType_e frame_type, uint32_t mi
 }
 
 int avshare_uninit(void) {
+    // Never set up: ID 0 would be another program's memory (sdstat's, for one).
+    if (gAvshare.id < 0) {
+        return 0;
+    }
+
     if (shmdt(gAvshare.bufShare) == -1) {
         dperr("remove share mem failed\n");
     }
@@ -277,6 +282,7 @@ int avshare_uninit(void) {
     {
         dperr("remove share mem ID failed");
     }
+    gAvshare.id = -1;
 #if (!FIFO_EN)
     if (gAvshare.fdPipe >= 0) {
         close(gAvshare.fdPipe);

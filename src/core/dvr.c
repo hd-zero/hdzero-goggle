@@ -10,10 +10,12 @@
 
 #include "../conf/targets.h"
 
+#include "core/app_state.h"
 #include "core/msp_displayport.h"
 #include "core/settings.h"
 #include "driver/hardware.h"
 #include "record/record_definitions.h"
+#include "record/repair_sys.h"
 #include "ui/page_common.h"
 #include "util/sdcard.h"
 #include "util/system.h"
@@ -23,6 +25,22 @@ bool record_pending = false;
 
 static time_t dvr_recording_start = 0;
 static pthread_mutex_t dvr_mutex;
+static bool osd_held_back = false; // the FPGA leaves the OSD out of the recorder's picture (dvr_put_repair)
+
+static bool dvr_put_repair(int rows_sent);
+static bool dvr_repair_given_up(void);
+
+// What the record program says it does (RecordStatus_e in record/record.h), -1 if there is nothing to read.
+static int dvr_record_status(void) {
+    int ret = -1;
+    FILE *fp = fopen("/tmp/record.dat", "r");
+    if (fp) {
+        if (fscanf(fp, "%d", &ret) != 1)
+            ret = -1;
+        fclose(fp);
+    }
+    return ret;
+}
 
 ///////////////////////////////////////////////////////////////////
 //-1=error;
@@ -31,18 +49,19 @@ static pthread_mutex_t dvr_mutex;
 void dvr_update_status() {
     pthread_mutex_lock(&dvr_mutex);
     if (dvr_is_recording) {
-        int ret = -1;
-        FILE *fp = fopen("/tmp/record.dat", "r");
-        if (fp) {
-            fscanf(fp, "%d", &ret);
-            fclose(fp);
-        }
-        if (ret != 1) {
+        if (dvr_record_status() != 1) {
             dvr_is_recording = false;
             system_script(REC_STOP);
             record_pending = false;
             sleep(2);                         // wait for record process
         }
+    }
+    // The record program touches no frame any more: whatever is being recorded or streamed gets its
+    // OSD the usual way again.
+    if (osd_held_back && dvr_repair_given_up()) {
+        LOGW("breakup repair: given up by the record program");
+        dvr_put_repair(0);
+        sync();
     }
     pthread_mutex_unlock(&dvr_mutex);
 }
@@ -75,9 +94,91 @@ void dvr_select_audio_source(uint8_t source) {
     system_exec(buf);
 }
 
-// video input config
-void dvr_update_vi_conf(video_resolution_t fmt) {
+// The breakup repair works on the blocks of the picture the link sent, so it has to know how the
+// goggles stretched that on the way to the recorder. Returns how many rows of pixels the link sends
+// in this mode (the record program sees the rest from the picture itself, link_picture.h), or 0
+// where the repair is not possible: 1080p on the BoxPro arrives scaled down, with less than was sent.
+static int dvr_rows_sent(video_resolution_t fmt) {
+    switch (fmt) {
+    case VR_720P60:
+    case VR_720P50:
+    case VR_720P30:
+    case VR_960x720P60:
+        return 720;
+    case VR_540P90:
+    case VR_540P90_CROP:
+    case VR_540P60:
+        return 540;
+#if defined(HDZGOGGLE) || defined(HDZGOGGLE2)
+    case VR_1080P30:
+        return 1080;
+        // Not 1080p24: the VTX firmware has no such mode, so how the link would send it is not known.
+#endif
+    default:
+        return 0;
+    }
+}
+
+// Has the record program given the repair up, or crashed while it ran? It stays off then until the
+// next power cycle.
+static bool dvr_repair_given_up(void) {
+    return access(REPAIR_OFF_FILE, F_OK) == 0;
+}
+
+// Returns whether that changed the file.
+static bool dvr_put_vi_number(const char *key, int value) {
+    if (ini_getl("vi", key, -1, REC_CONF) == value) // spares the flash
+        return false;
+    ini_putl("vi", key, value, REC_CONF);
+    return true;
+}
+
+// Switch the link breakup repair of the record program on or off: record.conf, [vi]
+// repair_breakup, repair_rows and repair_osd. rows_sent: see dvr_rows_sent; 0 for off. Call with dvr_mutex held: the menu and the camera-mode
+// detection (HDZERO_detect) both come here, on threads of their own.
+//
+// While the repair is on, the picture the recorder gets from the FPGA has no OSD, whatever
+// "Record OSD" says: an OSD digit that changes would look like breakup. The FPGA then lays the
+// OSD over the screens only. With "Record OSD" on, the record program puts it back into the
+// recording and the stream after the repair (repair_osd), from the OSD this program draws into
+// /dev/fb0. "Record OSD" is read here, so a change to it takes effect when the menu is left.
+// When the repair goes off, "Record OSD" applies to the FPGA again; the
+// menu and HDMI in set the register their own way (Display_UI_init, Source_HDMI_in), and keep
+// what they set. Returns whether record.conf has changed.
+static bool dvr_put_repair(int rows_sent) {
+    bool on = rows_sent != 0, changed = false;
+
+    if (on) {
+        Display_Osd(false);
+        osd_held_back = true;
+    } else if (osd_held_back) {
+        if (g_hw_stat.source_mode == SOURCE_MODE_HDZERO || g_hw_stat.source_mode == SOURCE_MODE_AV)
+            Display_Osd(g_setting.record.osd);
+        osd_held_back = false;
+    }
+    if (on)
+        changed |= dvr_put_vi_number("repair_rows", rows_sent);
+    changed |= dvr_put_vi_number("repair_breakup", on ? 1 : 0);
+    changed |= dvr_put_vi_number("repair_osd", on && g_setting.record.osd ? 1 : 0);
+    return changed;
+}
+
+// The picture is not the HDZero receiver's (any more). dvr_update_vi_conf() says so too; this
+// is for where that is not called, or was called while HDZERO_detect() could still come after it.
+void dvr_repair_off(void) {
     pthread_mutex_lock(&dvr_mutex);
+    bool changed = dvr_put_repair(0);
+    pthread_mutex_unlock(&dvr_mutex);
+    if (changed)
+        sync();
+}
+
+// video input config
+static void dvr_put_vi_conf(video_resolution_t fmt, int rows_sent) {
+    pthread_mutex_lock(&dvr_mutex);
+    if (dvr_repair_given_up())
+        rows_sent = 0;
+    dvr_put_repair(rows_sent);
     switch (fmt) {
     case VR_720P50:
         ini_putl("vi", "width", 1280, REC_CONF);
@@ -161,7 +262,18 @@ void dvr_update_vi_conf(video_resolution_t fmt) {
     pthread_mutex_unlock(&dvr_mutex);
     sync();
 
-    LOGI("update_record_vi_conf: fmt=%d", fmt);
+    LOGI("update_record_vi_conf: fmt=%d, repair=%d", fmt, rows_sent);
+}
+
+// For the menu, analog and HDMI pictures: they have no link blocks to repair.
+void dvr_update_vi_conf(video_resolution_t fmt) {
+    dvr_put_vi_conf(fmt, 0);
+}
+
+// For the HDZero receiver's picture: with the breakup repair if the user asked for it and the
+// picture allows it.
+void dvr_update_link_vi_conf(video_resolution_t fmt) {
+    dvr_put_vi_conf(fmt, g_setting.record.repair_breakup ? dvr_rows_sent(fmt) : 0);
 }
 
 void dvr_toggle() {
@@ -359,5 +471,33 @@ void dvr_cmd(osd_dvr_cmd_t cmd) {
         }
     }
 
+    pthread_mutex_unlock(&dvr_mutex);
+}
+
+// Go on in a new file. All of it with dvr_mutex held, and dvr_is_recording stays true: so whoever stops the recording
+// meanwhile (the record button, the menu) waits, and then does stop it.
+void dvr_restart(void) {
+    pthread_mutex_lock(&dvr_mutex);
+    if (dvr_is_recording && g_app_state == APP_STATE_VIDEO) {
+        system_script(REC_STOP);
+        sleep(2); // wait for record process
+        if (g_app_state == APP_STATE_VIDEO && g_sdcard_enable && g_sdcard_ready && !sdcard_is_full()) {
+            dvr_update_record_conf();
+            usleep(100 * 1000);
+            system_script(REC_START);
+            dvr_recording_start = time(NULL);
+            sleep(2); // wait for record process
+            // It may still be stopping the stream, which takes up to 4 s. Until it records, dvr_update_status() would
+            // take that for a recording that has ended, and stop the new one. (Above 2: it cannot record.)
+            for (int i = 0; i < 6; i++) {
+                int status = dvr_record_status();
+                if (status == 1 || status > 2)
+                    break;
+                sleep(1);
+            }
+        } else {
+            dvr_is_recording = false;
+        }
+    }
     pthread_mutex_unlock(&dvr_mutex);
 }

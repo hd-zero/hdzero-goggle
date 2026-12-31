@@ -26,6 +26,8 @@
 #include <string.h>
 
 #include "vi2venc.h"
+#include "repair_pump.h"
+#include "repair_sys.h"
 #include "spspps_patch.h"
 
 #define max(a, b)  ((a)>(b) ? (a) : (b))
@@ -138,9 +140,14 @@ static void* vi2venc_frameProc(void *arg)
     return NULL;
 }
 
+// encoders that run on an input channel of their own, without the breakup repair (main thread only)
+static int vi2venc_nbDirect = 0;
+
 static ERRORTYPE MPPCallbackWrapper(void *cookie, MPP_CHN_S *pChn, MPP_EVENT_TYPE event, void *pEventData)
 {
-    LOGD("MPPCallbackWrapper: %d\n", event);
+    if( event != MPP_EVENT_RELEASE_VIDEO_BUFFER ) {     // comes with every frame the repair pump feeds
+        LOGD("MPPCallbackWrapper: %d\n", event);
+    }
 
     if(MOD_ID_VENC == pChn->mModId)
     {
@@ -148,6 +155,10 @@ static ERRORTYPE MPPCallbackWrapper(void *cookie, MPP_CHN_S *pChn, MPP_EVENT_TYP
         {
             case MPP_EVENT_RELEASE_VIDEO_BUFFER:
             {
+                // only an encoder fed by the repair pump is handed frames to give back
+                if( pEventData != NULL ) {
+                    repair_pump_frame_back(pChn->mChnId, (VIDEO_FRAME_INFO_S*)pEventData);
+                }
                 break;
             }
             default:
@@ -526,7 +537,21 @@ static ERRORTYPE vi2venc_createVencChn(Vi2Venc_t* vv, ViParams_t* viParams, Venc
         MPPCallbackInfo cbInfo;
         cbInfo.cookie = (void*)vv;
         cbInfo.callback = (MPPCallbackFuncType)&MPPCallbackWrapper;
-        AW_MPI_VENC_RegisterCallback(mVeChn, &cbInfo);
+        ret = AW_MPI_VENC_RegisterCallback(mVeChn, &cbInfo);
+        if (ret != SUCCESS)
+        {
+            LOGE("venc callback error %x", ret);
+            if (vv->repairSink != REPAIR_PUMP_NO_SINK)
+            {
+                // the repair pump would never hear of the frames this encoder is done with;
+                // the next try is without the repair
+                repair_give_up();
+                repair_watchdog(REPAIR_HANG_SECONDS);
+                AW_MPI_VENC_DestroyChn(mVeChn);
+                repair_watchdog(0);
+                return ret;
+            }
+        }
 
         if ( ((PT_H264 == mVencChnAttr.VeAttr.Type) || (PT_H265 == mVencChnAttr.VeAttr.Type))
             && ((VENC_RC_MODE_H264QPMAP == mVencChnAttr.RcAttr.mRcMode) || (VENC_RC_MODE_H265QPMAP == mVencChnAttr.RcAttr.mRcMode))
@@ -778,22 +803,74 @@ LOGD("------------------ROI begin-----------------------");
     return SUCCESS;
 }
 
+/*
+ * Breakup repair: with it, encoders have no input channel of their own but are fed by the repair
+ * pump (repair_pump.h). The pump repairs the capture buffers in place, and every input channel
+ * hands out the same ones, so it is on for all encoders or for none: the first one decides.
+ */
+static bool vi2venc_repairWanted(const ViParams_t* viParams)
+{
+    bool wanted = viParams->repairBreakup;
+
+    if( repair_pump_runs_on(viParams->devNum) ) {
+        wanted = true;
+    }
+    else if( vi2venc_nbDirect > 0 ) {
+        wanted = false;
+    }
+    if( wanted != viParams->repairBreakup ) {
+        LOGW("breakup repair: %s, like the encoder already running", wanted ? "on" : "off");
+    }
+    return wanted;
+}
+
 ERRORTYPE vi2venc_prepare(Vi2Venc_t* vv, ViParams_t* viParams, VencParams_t* veParams, VencParams_t* jpgParams)
 {
     ERRORTYPE ret;
 
-    ret = vi2venc_createVipp(vv, viParams);
-    if (ret != SUCCESS)
+    if (repair_pump_runs_on(viParams->devNum))
     {
-        LOGE("create vipp fail");
-        //return ret;
+        // The input is already running for the repair pump. Setting it up a second time makes
+        // the vendor library replace its table of buffers with an empty one, and the frames
+        // the pump fetches then come without addresses.
+        vv->viDev = viParams->devNum;
+        vv->ispDev = 0;
+        memcpy(&vv->viParams, viParams, sizeof(ViParams_t));
+    }
+    else
+    {
+        ret = vi2venc_createVipp(vv, viParams);
+        if (ret != SUCCESS)
+        {
+            LOGE("create vipp fail");
+            //return ret;
+        }
     }
 
-    ret = vi2venc_createViChn(vv);
-    if (ret != SUCCESS)
+    vv->repairSink = REPAIR_PUMP_NO_SINK;
+    if (vi2venc_repairWanted(viParams))
     {
-        LOGE("create vi chn fail");
-        return ret;
+        repair_options options = {viParams->repairDebug, viParams->repairOsd, viParams->repairRows};
+
+        vv->repairSink = repair_pump_attach(vv->viDev, &options);
+        if (vv->repairSink == REPAIR_PUMP_NO_SINK)
+        {
+            LOGE("breakup repair: could not start: recording without it%s", viParams->repairOsd ? ", and without the OSD" : "");
+        }
+    }
+    if (vv->repairSink != REPAIR_PUMP_NO_SINK)
+    {
+        vv->viChn = MM_INVALID_CHN;     // the repair pump will feed this encoder (vi2venc_start)
+    }
+    else
+    {
+        ret = vi2venc_createViChn(vv);
+        if (ret != SUCCESS)
+        {
+            LOGE("create vi chn fail");
+            return ret;
+        }
+        vi2venc_nbDirect++;
     }
 
     ret = vi2venc_createVencChn(vv, viParams, veParams);
@@ -823,11 +900,14 @@ ERRORTYPE vi2venc_start(Vi2Venc_t* vv, vi2venc_threadProc proc)
 
     LOGD("start");
 
-    ret = AW_MPI_VI_EnableVirChn(vv->viDev, vv->viChn);
-    if (ret != SUCCESS)
+    if (vv->viChn >= 0)
     {
-        LOGE("VI enable error: %d", ret);
-        return FAILURE;
+        ret = AW_MPI_VI_EnableVirChn(vv->viDev, vv->viChn);
+        if (ret != SUCCESS)
+        {
+            LOGE("VI enable error: %d", ret);
+            return FAILURE;
+        }
     }
 
     if (vv->veChn >= 0)
@@ -836,6 +916,10 @@ ERRORTYPE vi2venc_start(Vi2Venc_t* vv, vi2venc_threadProc proc)
         if( ret != SUCCESS ) {
             LOGE("start recv pic error: %d", ret);
             return FAILURE;
+        }
+
+        if( vv->repairSink != REPAIR_PUMP_NO_SINK ) {
+            repair_pump_feed(vv->repairSink, vv->veChn);
         }
 
         vv->bExit = false;
@@ -849,14 +933,31 @@ ERRORTYPE vi2venc_start(Vi2Venc_t* vv, vi2venc_threadProc proc)
     return ret;
 }
 
-ERRORTYPE vi2venc_stop(Vi2Venc_t* vv, bool all)
+// The first half of vi2venc_stop: once this returns, no more encoded frames are handed out.
+void vi2venc_stopFrames(Vi2Venc_t* vv)
 {
-    LOGD("stop");
-
     vv->bExit = true;
     if( vv->threadId > 0 ) {
         pthread_join(vv->threadId, NULL);
         vv->threadId = 0;
+    }
+}
+
+ERRORTYPE vi2venc_stop(Vi2Venc_t* vv, bool all)
+{
+    bool destroyed = true;
+
+    LOGD("stop");
+
+    vi2venc_stopFrames(vv);
+
+    if( vv->repairSink != REPAIR_PUMP_NO_SINK )
+    {
+        // The library waits without a time limit for an encoder that hangs. (Only with the repair:
+        // without it everything stays as it was.)
+        repair_watchdog(REPAIR_HANG_SECONDS);
+        // after the thread above: it only ends once another encoded frame has arrived
+        repair_pump_unfeed(vv->repairSink);
     }
 
     if (vv->viChn >= 0)
@@ -866,25 +967,44 @@ ERRORTYPE vi2venc_stop(Vi2Venc_t* vv, bool all)
 
     if( vv->veChn >= 0 )
     {
+        ERRORTYPE ret = AW_MPI_VENC_StopRecvPic(vv->veChn);
         LOGD("stop venc");
-        AW_MPI_VENC_StopRecvPic(vv->veChn);
+        if( ret != SUCCESS ) {
+            LOGE("venc stop failed %x", ret);
+        }
     }
 
     if( vv->viChn >= 0 )
     {
         AW_MPI_VI_DestoryVirChn(vv->viDev, vv->viChn);
         vv->viChn = MM_INVALID_CHN;
+        vi2venc_nbDirect--;
     }
 
     if( vv->veChn >= 0 )
     {
+        ERRORTYPE ret = AW_MPI_VENC_ResetChn(vv->veChn);        // hands back the frames it still has
         LOGD("destory venc");
-        AW_MPI_VENC_ResetChn(vv->veChn);
-        AW_MPI_VENC_DestroyChn(vv->veChn);
+        if( ret != SUCCESS ) {
+            LOGE("venc reset failed %x", ret);
+        }
+        ret = AW_MPI_VENC_DestroyChn(vv->veChn);
+        if( ret != SUCCESS ) {
+            LOGE("venc destroy failed %x", ret);
+            destroyed = false;
+        }
         vv->veChn = MM_INVALID_CHN;
     }
 
-    if( all && (vv->viDev>=0) )
+    // once destroyed, the encoder has no claim on any frame any more
+    if( vv->repairSink != REPAIR_PUMP_NO_SINK )
+    {
+        repair_pump_detach(vv->repairSink, destroyed);
+        repair_watchdog(0);
+        vv->repairSink = REPAIR_PUMP_NO_SINK;
+    }
+
+    if( all && (vv->viDev>=0) && !repair_pump_needs_restart() )
     {
         AW_MPI_VI_DisableVipp(vv->viDev);
         AW_MPI_VI_DestoryVipp(vv->viDev);

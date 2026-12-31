@@ -94,9 +94,9 @@ aww 0x050967c0 0x110e6100
 #record process
 source /mnt/app//app/record/record-env.sh
 if [ -e /mnt/extsd/RECORD.log ]; then
-	/mnt/app/app/record/record > /mnt/extsd/RECORD.log 2>&1 &
+	/mnt/app/script/record.sh > /mnt/extsd/RECORD.log 2>&1 &
 else
-	/mnt/app/app/record/record &
+	/mnt/app/script/record.sh &
 fi
 
 /mnt/app/script/sdstat_log_backup.sh

@@ -143,6 +143,14 @@ static void check_source_signal(int vtmg_change) {
         g_setting.ht.alarm_on_video = is_valid;
     }
 
+    // The breakup repair works by the camera mode: a recording started by hand goes on in a new file, too.
+    // (One started automatically is stopped below, and starts again by itself.)
+    if (g_setting.record.mode_manual && g_setting.record.repair_breakup && (g_source_info.source == SOURCE_HDZERO) &&
+        vtmg_change && dvr_is_recording) {
+        LOGI("HDZero VTMG change (M)");
+        dvr_restart();
+    }
+
     // exit if no SD card or not in video mode
     if (g_setting.record.mode_manual || (!g_sdcard_enable) || (g_app_state != APP_STATE_VIDEO))
         return;

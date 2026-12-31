@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "avshare.h"
 #include "confparser.h"
@@ -16,6 +17,7 @@
 #include "jpegenc.h"
 #include "log.h"
 #include "record.h"
+#include "repair_pump.h"
 #include "version.h"
 #include "vi2venc_live.h"
 
@@ -239,7 +241,7 @@ inline static int record_stopStatus(RecordContext_t *recCtx) {
 }
 
 inline static bool record_isGoing(Vi2Venc_t *vv) {
-    return (vv->threadId > 0);
+    return (vv != NULL && vv->threadId > 0);
 }
 
 inline static bool record_isArecording(RecordContext_t *recCtx) {
@@ -252,8 +254,8 @@ void record_stop(RecordContext_t *recCtx) {
         ai2aenc_stop(recCtx->aa, !aoplay);
     }
 
-    vi2venc_stop(recCtx->vv, !record_isGoing(recCtx->vvLive));
-
+    // Finish the file before the encoder is stopped: that may hang, and end the program (repair_watchdog).
+    vi2venc_stopFrames(recCtx->vv);
     pthread_mutex_lock(&recCtx->mutex);
     if (recCtx->ff != NULL) {
         ffpack_close(recCtx->ff);
@@ -261,6 +263,8 @@ void record_stop(RecordContext_t *recCtx) {
     }
     recCtx->stateGoing = REC_statStop;
     pthread_mutex_unlock(&recCtx->mutex);
+
+    vi2venc_stop(recCtx->vv, !record_isGoing(recCtx->vvLive));
 
     record_saveStatus(recCtx, record_stopStatus(recCtx));
     remove(NOW_RECORDING_FILE);
@@ -797,13 +801,14 @@ int live_start(RecordContext_t *recCtx) {
         goto failed;
     }
 
+    // before its thread starts, which counts on them
+    recCtx->nbFramesLive = 0;
+    recCtx->ptsBaseLive = 0;
+
     ret = vi2venc_start(recCtx->vvLive, NULL);
     if (ret != SUCCESS) {
         goto failed;
     }
-
-    recCtx->nbFramesLive = 0;
-    recCtx->ptsBaseLive = 0;
 
     record_dumpViParams(&viParams);
     record_dumpVeParams(&veParams);
@@ -863,6 +868,17 @@ void record_checkConf(RecordContext_t *recCtx, char *confSet) {
         p = strrchr(sTemp, '/');
         *p = '\0';
         snprintf(recCtx->confFile, MAX_pathLEN, "%s/%s", sTemp, REC_confFILE);
+    }
+}
+
+// Something of the media library could not be taken down (repair_pump.h): end the program, once nothing
+// is recorded or streamed any more, and leave the cleaning up to the kernel. The library's own could wait
+// for ever.
+static void exit_if_stuck(RecordContext_t *recCtx, int status) {
+    if (repair_pump_needs_restart() && !record_isGoing(recCtx->vv) && !record_isGoing(recCtx->vvLive)) {
+        LOGE("exit without cleaning up, status %d", status);
+        log_close();
+        _exit(status);
     }
 }
 
@@ -932,6 +948,9 @@ void main_loop(RecordContext_t *recCtx) {
             usleep(100 * 1000);
             break;
         }
+        if (!isExit) {
+            exit_if_stuck(recCtx, REC_exitRESTART); // record.sh starts a fresh one
+        }
 
         tkNow = get_tickCount();
         if (tkNow - tkIdle >= 500) {
@@ -947,6 +966,8 @@ void main_loop(RecordContext_t *recCtx) {
 }
 
 int main(int argc, char *argv[]) {
+    int status = REC_exitRESTART; // unless told to quit
+
     show_version(argc, argv);
 
     LOGD("record start ...");
@@ -1003,15 +1024,27 @@ int main(int argc, char *argv[]) {
     avshare_init();
 
     main_loop(&recCtx);
+    status = 0;
 
 failed:
     LOGD("exit ...");
 
-    record_stop(&recCtx);
-    ai2ao_deinitSys(recCtx.ao);
-    ai2aenc_deinitSys(recCtx.aa);
-    vi2live_deinitSys(recCtx.vvLive);
-    vi2venc_deinitSys(recCtx.vv);
+    // (whatever could not be set up is NULL; aa is the last that can fail)
+    if (recCtx.aa != NULL) {
+        record_stop(&recCtx);
+        live_stop(&recCtx);
+        exit_if_stuck(&recCtx, status);
+        if (recCtx.ao != NULL) {
+            ai2ao_deinitSys(recCtx.ao);
+        }
+        ai2aenc_deinitSys(recCtx.aa);
+    }
+    if (recCtx.vvLive != NULL) {
+        vi2live_deinitSys(recCtx.vvLive);
+    }
+    if (recCtx.vv != NULL) {
+        vi2venc_deinitSys(recCtx.vv);
+    }
     pthread_mutex_destroy(&recCtx.mutex);
     disk_sdstat_delete();
     avshare_uninit();
@@ -1019,5 +1052,5 @@ failed:
     LOGD("exit done");
     log_close();
 
-    return 0;
+    return status;
 }

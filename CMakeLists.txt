@@ -155,6 +155,9 @@ if(NOT EMULATOR_BUILD)
 		lib/linux/include/video
 		lib/linux/include/media
 	)
+	# the breakup repair works on two cores (src/record/breakup.h); src/record/osd_mix.c, which
+	# puts the OSD back into the repaired picture, comes with the files above as it is
+	set_source_files_properties(src/record/breakup.c PROPERTIES COMPILE_DEFINITIONS BK_THREADS)
 	target_link_libraries(record PRIVATE
 		${STANDARD_LIBRARIES}
 

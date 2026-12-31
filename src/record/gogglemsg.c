@@ -157,7 +157,7 @@ int gogglemsg_flush( GoggleMsgType_e mtype )
 {
 	CommandMsg_t msg = {0, 0};
 
-	while( msgrcv(gGoggleMsg, &msg, CommandMSG_SIZE(), mtype, IPC_NOWAIT) == 0 )
+	while( msgrcv(gGoggleMsg, &msg, CommandMSG_SIZE(), mtype, IPC_NOWAIT) >= 0 )
 	{
 		msg.cmd = 0;
 		msg.mtype = 0;

@@ -4,6 +4,8 @@
 extern "C" {
 #endif
 
+#include <stdatomic.h>
+
 #include <plat_type.h>
 #include <tsemaphore.h>
 
@@ -152,6 +154,10 @@ typedef struct
     int width;
     int height;
     int fps;
+    bool repairBreakup;     // repair link breakup in each frame before it is encoded (repair_pump.h)
+    int  repairDebug;       // these three: see repair_options in frame_repair.h
+    bool repairOsd;
+    int  repairRows;
 } ViParams_t;
 
 typedef struct
@@ -204,7 +210,7 @@ typedef struct Vi2Venc
 
     pthread_t   threadId;
     VENC_CHN    veChn;
-    bool        bExit;
+    atomic_bool bExit;          // set by the main thread, read by the encoder's
     VencParams_t veParams;
     uint8_t*    spsppsBuff;
 
@@ -212,6 +218,8 @@ typedef struct Vi2Venc
     void*       contextOfOnFrame;
 
     int64_t     startTimestamp;
+
+    int         repairSink;     // fed by the breakup repair's pump (repair_pump.h) rather than by viChn; 0: not
 } Vi2Venc_t;
 
 typedef VencHeaderData  VencSpspps_t;
@@ -221,6 +229,7 @@ void vi2venc_deinitSys(Vi2Venc_t* vv);
 
 ERRORTYPE vi2venc_prepare(Vi2Venc_t* vv, ViParams_t* viParams, VencParams_t* veParams, VencParams_t* jpgParams);
 ERRORTYPE vi2venc_start(Vi2Venc_t* vv, vi2venc_threadProc proc);
+void vi2venc_stopFrames(Vi2Venc_t* vv);
 ERRORTYPE vi2venc_stop(Vi2Venc_t* vv, bool all);
 ERRORTYPE vi2venc_getSpsPpsInfo(Vi2Venc_t* vv, VencSpspps_t* spsppsInfo, bool patch);
 ERRORTYPE vi2venc_requestIFrame(Vi2Venc_t* vv);
